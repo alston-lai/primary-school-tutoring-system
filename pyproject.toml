@@ -1,0 +1,17 @@
+[project]
+name = "xiaoxue-fudao"
+version = "0.1.0"
+description = "小学作业辅导系统"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+web = ["flask>=3.1"]
+office = ["python-docx>=1.2", "reportlab>=4.2,<5"]
+image = ["Pillow>=11"]
+config = ["PyYAML>=6.0"]
+test = ["pytest>=8.3"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

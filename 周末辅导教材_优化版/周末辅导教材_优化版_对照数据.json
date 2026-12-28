@@ -1,0 +1,74 @@
+[
+  {
+    "subject": "三年级_数学",
+    "pages": 15,
+    "word_chars": 13314,
+    "sample_chars": 11539,
+    "char_growth_pct": 15.4,
+    "tables": 46,
+    "sample_tables": 19,
+    "pdf_text_chars": 14228,
+    "pdf_kb": 2823,
+    "docx_kb": 63
+  },
+  {
+    "subject": "三年级_英语",
+    "pages": 16,
+    "word_chars": 17134,
+    "sample_chars": 13999,
+    "char_growth_pct": 22.4,
+    "tables": 46,
+    "sample_tables": 21,
+    "pdf_text_chars": 18045,
+    "pdf_kb": 2668,
+    "docx_kb": 62
+  },
+  {
+    "subject": "三年级_语文",
+    "pages": 18,
+    "word_chars": 15102,
+    "sample_chars": 12921,
+    "char_growth_pct": 16.9,
+    "tables": 55,
+    "sample_tables": 21,
+    "pdf_text_chars": 16307,
+    "pdf_kb": 3397,
+    "docx_kb": 70
+  },
+  {
+    "subject": "四年级_数学",
+    "pages": 18,
+    "word_chars": 18063,
+    "sample_chars": 14250,
+    "char_growth_pct": 26.8,
+    "tables": 51,
+    "sample_tables": 23,
+    "pdf_text_chars": 19124,
+    "pdf_kb": 2997,
+    "docx_kb": 68
+  },
+  {
+    "subject": "四年级_英语",
+    "pages": 19,
+    "word_chars": 25668,
+    "sample_chars": 20128,
+    "char_growth_pct": 27.5,
+    "tables": 54,
+    "sample_tables": 24,
+    "pdf_text_chars": 26839,
+    "pdf_kb": 2854,
+    "docx_kb": 70
+  },
+  {
+    "subject": "四年级_语文",
+    "pages": 18,
+    "word_chars": 16571,
+    "sample_chars": 13584,
+    "char_growth_pct": 22.0,
+    "tables": 53,
+    "sample_tables": 23,
+    "pdf_text_chars": 17715,
+    "pdf_kb": 3549,
+    "docx_kb": 71
+  }
+]

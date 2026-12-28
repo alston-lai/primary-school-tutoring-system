@@ -1,0 +1,110 @@
+providers:
+  luxsan:
+    name: 公司Luxsan模型服务
+    base_url: http://hwte.luxsan-ict.com/LLM/v1
+    api_key_env: LUXSAN_API_KEY
+    enabled: true
+
+  gpustack:
+    name: 公司GPUStack模型服务
+    base_url: http://10.191.39.241:8282/v1
+    api_key_env: GPUSTACK_API_KEY
+    enabled: true
+
+  # 付费兜底：只允许作为最后一级兜底，不参与主路由/公司备用路由。
+  # API Key 不入库：优先环境变量 DEEPSEEK_PRIVATE_API_KEY，其次读取本机 600 权限文件。
+  deepseek_private:
+    name: DeepSeek付费兜底（小学辅导专用）
+    base_url: https://api.deepseek.com/v1
+    api_key_env: DEEPSEEK_PRIVATE_API_KEY
+    api_key_file: ~/.config/xiaoxue-fudao/deepseek_private.key
+    enabled: true
+
+# 默认只使用公司内部模型：Luxsan LLM 三个 + GPUStack 两个；付费 DeepSeek 仅作最后兜底。
+# DPV4-Flash 的图片测试不合格，只开放文本/结构化能力；27B-FP8 可做快速备选但不作默认视觉/批改路由。
+models:
+  qwen35_luxsan:
+    provider: luxsan
+    model_id: Luxbuddy_Qwen3.5-397
+    capabilities: [chat, vision, structured_output]
+    enabled: true
+    temperature: 0.1
+    max_tokens: null
+    timeout_seconds: 300
+
+  qwen38_luxsan:
+    provider: luxsan
+    model_id: Luxbuddy_Qwen3.8
+    capabilities: [chat, vision, structured_output]
+    enabled: true
+    temperature: 0.1
+    max_tokens: null
+    timeout_seconds: 300
+
+  dpv4_luxsan:
+    provider: luxsan
+    model_id: Luxbuddy_DPV4-Flash
+    capabilities: [chat, structured_output]
+    enabled: true
+    temperature: 0.1
+    max_tokens: null
+    timeout_seconds: 300
+
+  deepseek_flash_gpustack:
+    provider: gpustack
+    model_id: deepseek-v4-flash-0731
+    capabilities: [chat, vision, structured_output]
+    enabled: true
+    temperature: 0.1
+    max_tokens: null
+    # 快速模型正常 3-25 秒返回；90 秒仍无响应即视为网关卡顿，自动降级备用模型。
+    timeout_seconds: 90
+
+  qwen27_gpustack:
+    provider: gpustack
+    model_id: Qwen3.8-27B-FP8
+    capabilities: [chat, vision, structured_output]
+    enabled: true
+    temperature: 0.1
+    max_tokens: null
+    timeout_seconds: 300
+
+  deepseek_private_high:
+    provider: deepseek_private
+    model_id: deepseek-flash
+    display_name: DeepSeek V4.1 Flash 1214 Private High
+    capabilities: [chat, vision, structured_output]
+    enabled: true
+    paid_fallback: true
+    reasoning_effort: high
+    temperature: 0.1
+    max_tokens: 32768
+    timeout_seconds: 300
+
+# 依据 /Users/alston/Documents/默认项目/模型测试档案.md：
+# - 视觉/文本主力：GPUStack deepseek-v4-flash-0731（速度最快、token 最省、题目召回最高）
+# - 独立审校：Luxsan Qwen3.5-397（质量第一梯队、状态准确率最高）
+# - 备用：Luxbuddy_Qwen3.8；DPV4 仅文本；27B-FP8 仅备用视觉
+routing:
+  vision_primary: deepseek_flash_gpustack
+  vision_fallback: qwen35_luxsan
+  review: deepseek_flash_gpustack
+  review_fallback: qwen35_luxsan
+  material: deepseek_flash_gpustack
+  material_fallback: qwen38_luxsan
+  practice: deepseek_flash_gpustack
+  practice_fallback: qwen38_luxsan
+  audit: deepseek_flash_gpustack
+  audit_fallback: qwen35_luxsan
+  quality_audit: qwen35_luxsan
+  quality_audit_fallback: deepseek_flash_gpustack
+  # 只有主模型与公司备用都失败/无法给出合法JSON时，才调用该付费模型。
+  last_resort: deepseek_private_high
+
+budgets:
+  # null 表示不限制任务总 Token；仅付费兜底模型保留单次输出上限。
+  weekly_task_tokens: null
+  generation_call_tokens: 8192
+  review_call_tokens: 6144
+  audit_call_tokens: 4096
+

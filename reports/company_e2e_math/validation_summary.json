@@ -1,0 +1,53 @@
+{
+  "subject": "三年级数学",
+  "source_photos": 3,
+  "task_id": "task-756ecb7f9d607348",
+  "status": "completed",
+  "model_backend": "company only (Luxsan + GPUStack)",
+  "usage": {
+    "calls": 18,
+    "prompt_tokens": 34147,
+    "completion_tokens": 36840,
+    "total_tokens": 70987,
+    "fallback_calls": 2
+  },
+  "by_step": [
+    {
+      "step": "audit",
+      "provider": "公司GPUStack模型服务",
+      "model_id": "deepseek-v4-flash-0731",
+      "calls": 8,
+      "total_tokens": 8879
+    },
+    {
+      "step": "material",
+      "provider": "公司GPUStack模型服务",
+      "model_id": "deepseek-v4-flash-0731",
+      "calls": 2,
+      "total_tokens": 18040
+    },
+    {
+      "step": "practice",
+      "provider": "公司GPUStack模型服务",
+      "model_id": "deepseek-v4-flash-0731",
+      "calls": 2,
+      "total_tokens": 10353
+    },
+    {
+      "step": "review",
+      "provider": "公司GPUStack模型服务",
+      "model_id": "deepseek-v4-flash-0731",
+      "calls": 3,
+      "total_tokens": 9927
+    },
+    {
+      "step": "review",
+      "provider": "公司Luxsan模型服务",
+      "model_id": "Luxbuddy_Qwen3.5-397",
+      "calls": 3,
+      "total_tokens": 23788
+    }
+  ],
+  "pdf": "reports/company_e2e_math/周末补习教材_三年级_数学_个性化.pdf",
+  "docx": "reports/company_e2e_math/周末补习教材_三年级_数学_个性化.docx"
+}

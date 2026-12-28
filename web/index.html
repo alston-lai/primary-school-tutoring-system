@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18213b">
+  <title>小学作业辅导系统</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#book"/></svg></span>
+      <div><h1>小学辅导系统</h1><span>家庭学习工作台</span></div>
+    </div>
+    <nav aria-label="主导航">
+      <span class="nav-caption">学习工作台</span>
+      <a class="nav active" href="#overview" data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#overview"/></svg>学习总览</a>
+      <a class="nav" href="#submit" data-view="submit"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#submit"/></svg>作业提交</a>
+      <a class="nav" href="#review" data-view="review"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#review"/></svg>批改复核</a>
+      <a class="nav" href="#archive" data-view="archive"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#archive"/></svg>学习资料</a>
+      <a class="nav" href="#history" data-view="history"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#history"/></svg>任务历史</a>
+      <span class="nav-caption">系统管理</span>
+      <a class="nav" href="#settings" data-view="settings"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg>系统设置</a>
+      <a class="nav" href="#logs" data-view="logs"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#logs"/></svg>后台日志</a>
+    </nav>
+    <div class="side-footer"><span aria-hidden="true"></span>本地学习空间</div>
+  </aside>
+
+  <main>
+    <section id="overview" class="view active" aria-labelledby="overview-title">
+      <header class="page-header">
+        <div><span class="eyebrow">学习工作台</span><h2 id="overview-title">学习总览</h2>
+          <p>看一看两位小同学的作业处理进度。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#overview"/></svg></span>
+      </header>
+      <div class="cards">
+        <article class="student-summary panel"><span class="avatar avatar--indigo" aria-hidden="true">哥</span><div><h3>哥哥</h3><p id="gege-status">任务加载中</p></div></article>
+        <article class="student-summary panel"><span class="avatar avatar--mint" aria-hidden="true">妹</span><div><h3>妹妹</h3><p id="meimei-status">任务加载中</p></div></article>
+      </div>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>最近任务</h3><p>查看识别、教材生成及归档状态。</p></div><a class="button" href="#history">任务历史</a></header>
+        <div class="table-wrap"><table><thead><tr><th>学生</th><th>学科</th><th>日期</th><th>状态</th><th>图片</th><th>归档</th></tr></thead><tbody id="task-overview"></tbody></table></div>
+      </article>
+    </section>
+
+    <section id="submit" class="view" aria-labelledby="submit-title">
+      <header class="page-header">
+        <div><span class="eyebrow">学习工作台</span><h2 id="submit-title">作业提交</h2><p>选择学生、学科和作业目录，生成周末补习教材。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#submit"/></svg></span>
+      </header>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>新建作业任务</h3><p>请选择包含作业照片的日期目录。</p></div></header>
+        <form id="task-form" class="form-grid">
+          <label>学生<select name="student_id"><option value="S001">哥哥</option><option value="S002">妹妹</option></select></label>
+          <label>年级<select name="grade"><option>三年级</option><option>四年级</option></select></label>
+          <label>学科<select name="subject"><option>数学</option><option>语文</option><option>英语</option></select></label>
+          <label>日期<input name="source_date" value="12 月 25 日"></label>
+          <div class="full-width">
+            <label for="source-folder">源目录</label>
+            <div class="folder-path-row">
+              <input id="source-folder" name="source_folder" value="/Users/alston/Documents/Alston_Docker/小学辅导" readonly>
+              <button type="button" class="button" id="browse-folder">浏览目录</button>
+            </div>
+            <div id="folder-browser" class="folder-browser" hidden>
+              <div class="folder-toolbar">
+                <button type="button" class="button button--compact" id="folder-parent">返回上级</button>
+                <span id="folder-current"></span>
+                <button type="button" class="button button--primary button--compact" id="folder-select">选择当前目录</button>
+              </div>
+              <div id="folder-status" class="save-status" role="status" aria-live="polite"></div>
+              <div id="folder-directories"></div>
+            </div>
+          </div>
+          <div class="form-actions full-width"><button class="button button--primary" type="submit">创建任务</button><span id="submit-result" class="save-status" role="status"></span></div>
+        </form>
+      </article>
+    </section>
+
+    <section id="review" class="view" aria-labelledby="review-title">
+      <header class="page-header">
+        <div><span class="eyebrow">学习工作台</span><h2 id="review-title">批改复核</h2><p>按任务 ID 查看当前批改进度和复核状态。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#review"/></svg></span>
+      </header>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>查询任务</h3><p>可以在任务历史中找到任务 ID。</p></div><a class="button" href="#history">查看任务历史</a></header>
+        <div class="form-inline"><label>任务 ID<input id="review-task-id" placeholder="例如 task-…"></label><button type="button" class="button button--primary" id="load-review">加载任务</button></div>
+        <div id="review-result" class="review-result" aria-live="polite"></div>
+      </article>
+    </section>
+
+    <section id="archive" class="view" aria-labelledby="archive-title">
+      <header class="page-header">
+        <div><span class="eyebrow">学习工作台</span><h2 id="archive-title">学习资料</h2><p>下载已生成的 PDF 教材和复习资料。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#archive"/></svg></span>
+      </header>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>周末补习教材</h3><p>练习和参考答案各自从新页开始，方便分别打印。</p></div></header>
+        <div id="materials-status" class="save-status" role="status"></div>
+        <div class="table-wrap"><table><thead><tr><th>学生</th><th>学科</th><th>日期</th><th>状态</th><th>PDF 交付</th></tr></thead><tbody id="material-list"></tbody></table></div>
+      </article>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>期中 / 期末复习资料</h3><p>以发起时间为截止节点，汇总此前已完成的作业，生成知识点梳理、重复错题、分层查漏练习和参考答案。</p></div></header>
+        <form id="review-form" class="form-grid">
+          <label>学生<select name="student_id"><option value="S001">哥哥</option><option value="S002">妹妹</option></select></label>
+          <label>学科<select name="subject"><option>数学</option><option>语文</option><option>英语</option></select></label>
+          <label>复习类型<select name="review_type"><option value="midterm">期中复习</option><option value="final">期末复习</option><option value="monthly">月度复习</option></select></label>
+          <div class="form-actions full-width"><button class="button button--primary" type="submit">生成复习资料</button><span id="review-submit-status" class="save-status" role="status"></span></div>
+        </form>
+        <div class="table-wrap"><table><thead><tr><th>学生</th><th>学科</th><th>类型</th><th>范围</th><th>来源任务</th><th>状态</th><th>交付</th><th>操作</th></tr></thead><tbody id="review-list"></tbody></table></div>
+      </article>
+    </section>
+
+    <section id="history" class="view" aria-labelledby="history-title">
+      <header class="page-header">
+        <div><span class="eyebrow">学习工作台</span><h2 id="history-title">任务历史</h2><p>查看处理记录，管理排队中或已完成的任务。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#history"/></svg></span>
+      </header>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>所有任务</h3><p>删除任务只会移除历史记录，已生成的教材仍保留在原目录。</p></div></header>
+        <div id="task-history-status" class="save-status" role="status"></div>
+        <div class="table-wrap"><table><thead><tr><th>任务 ID</th><th>学生</th><th>学科</th><th>状态</th><th>图片</th><th>归档</th><th>操作</th></tr></thead><tbody id="task-history"></tbody></table></div>
+      </article>
+    </section>
+
+    <section id="settings" class="view settings-view" aria-labelledby="settings-title">
+      <header class="page-header">
+        <div><span class="eyebrow">系统管理</span><h2 id="settings-title">系统设置</h2><p>管理学生档案、模型和本地数据。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg></span>
+      </header>
+
+      <article class="panel">
+        <header class="panel-heading"><div><h3>学生与教材</h3><p>分别设置两位小同学的学期、年级及各学科教材版本。</p></div></header>
+        <form id="grade-form">
+          <div class="student-settings-columns">
+            <fieldset class="student-settings" data-student="S001">
+              <legend><span class="avatar avatar--sm avatar--indigo" aria-hidden="true">哥</span>哥哥</legend>
+              <input type="hidden" name="student_id" value="S001">
+              <div class="student-fields">
+                <label>学年<input name="academic_year" value="2026-2027"></label>
+                <label>学期<select name="semester"><option>上学期</option><option>下学期</option></select></label>
+                <label>年级<select name="grade"><option>三年级</option><option>四年级</option></select></label>
+              </div>
+              <div class="student-fields student-textbooks">
+                <label>语文版本<select name="chinese_textbook"><option>人教版</option><option>苏教版</option><option>译林版</option></select></label>
+                <label>数学版本<select name="math_textbook"><option>人教版</option><option>苏教版</option><option>译林版</option></select></label>
+                <label>英语版本<select name="english_textbook"><option>人教版</option><option>苏教版</option><option>译林版</option></select></label>
+              </div>
+            </fieldset>
+            <fieldset class="student-settings" data-student="S002">
+              <legend><span class="avatar avatar--sm avatar--mint" aria-hidden="true">妹</span>妹妹</legend>
+              <input type="hidden" name="student_id" value="S002">
+              <div class="student-fields">
+                <label>学年<input name="academic_year" value="2026-2027"></label>
+                <label>学期<select name="semester"><option>上学期</option><option>下学期</option></select></label>
+                <label>年级<select name="grade"><option>三年级</option><option>四年级</option></select></label>
+              </div>
+              <div class="student-fields student-textbooks">
+                <label>语文版本<select name="chinese_textbook"><option>人教版</option><option>苏教版</option><option>译林版</option></select></label>
+                <label>数学版本<select name="math_textbook"><option>人教版</option><option>苏教版</option><option>译林版</option></select></label>
+                <label>英语版本<select name="english_textbook"><option>人教版</option><option>苏教版</option><option>译林版</option></select></label>
+              </div>
+            </fieldset>
+          </div>
+          <div class="form-actions"><button class="button button--primary" id="save-grade-button" type="submit">保存年级档案</button><span id="grade-save-status" class="save-status" role="status"></span></div>
+        </form>
+      </article>
+
+      <article class="panel">
+        <header class="panel-heading"><div><h3>模型路由</h3><p>为识别、教材编写和复核选择模型。设置将用于之后启动的任务。</p></div></header>
+        <div class="route-grid">
+          <label>视觉主模型<select id="vision-primary"></select></label>
+          <label>视觉备用模型<select id="vision-fallback"></select></label>
+          <label>教材模型<select id="material-model"></select></label>
+          <label>练习模型<select id="practice-model"></select></label>
+          <label>复核模型<select id="review-model"></select></label>
+          <label>独立审校模型<select id="audit-model"></select></label>
+          <label>重点内容审校<select id="quality-audit-model"></select></label>
+          <label>付费最后兜底<select id="last-resort-model"></select></label>
+        </div>
+        <div class="form-actions"><button class="button button--primary" type="button" id="save-routing">保存模型路由</button><span id="routing-status" class="save-status" role="status"></span></div>
+      </article>
+
+      <article class="panel">
+        <header class="panel-heading"><div><h3>模型与服务商</h3><p>展开模型可编辑参数。同一服务商的模型共享 API Key。</p></div></header>
+        <div id="model-settings-list" class="model-list"><p class="muted">正在加载模型配置…</p></div>
+        <div id="settings-status" class="save-status" role="status"></div>
+      </article>
+
+      <article class="panel">
+        <header class="panel-heading"><div><h3>数据与备份</h3><p>保护本机学生档案及任务记录。</p></div><button class="button" type="button" id="backup-create">立即备份</button></header>
+        <div class="form-inline backup-row">
+          <label>恢复备份文件路径<input id="backup-path" placeholder="输入 .db 备份文件的完整路径"></label>
+          <button class="button" type="button" id="backup-restore">恢复备份</button>
+        </div>
+        <div id="settings-result" class="save-status" role="status"></div>
+      </article>
+    </section>
+
+    <section id="logs" class="view logs-view" aria-labelledby="logs-title">
+      <header class="page-header">
+        <div><span class="eyebrow">系统管理</span><h2 id="logs-title">后台日志</h2><p>按级别查看后台处理记录，跟踪任务生成进度。</p></div>
+        <span class="page-icon"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#logs"/></svg></span>
+      </header>
+      <article class="panel">
+        <header class="panel-heading"><div><h3>运行记录</h3><p>开启自动刷新后，每 2 秒更新一次。</p></div></header>
+        <div class="log-toolbar">
+          <select id="log-level" aria-label="日志级别">
+            <option value="">全部级别</option>
+            <option value="DEBUG">DEBUG</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+          <button class="button" type="button" id="log-refresh">刷新日志</button>
+          <button class="button" type="button" id="log-clear-view">清空视图</button>
+          <label class="button log-toggle" for="log-auto-refresh"><input type="checkbox" id="log-auto-refresh" checked>自动刷新</label>
+        </div>
+        <pre id="log-output" class="log-output" tabindex="0" aria-label="后台运行记录"></pre>
+      </article>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
