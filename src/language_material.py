@@ -33,6 +33,10 @@ from .recognition_experience import (
     READING_RULES, REVIEW_COMPLETENESS_RULES,
 )
 from .verifier import normalize_answer
+from .question_scope import exclude_english_listening, is_listening_question
+from .premium_builder import build_manual_review, manual_only_material
+from .human_language_review import apply_approved_language_reviews, human_answer_matches
+from .evidence import crop_question, merge_image_result, question_evidence, resolve_text_contexts
 
 
 LANGUAGE_MATERIAL_VERSION = "weekly-language-v2"
@@ -73,6 +77,7 @@ class LanguageCase:
     correction: str
     uncertainty: str
     image_reviewed: bool
+    audit_status: str = "unreviewed"
     id: str = field(init=False, default="")
 
     @property
@@ -112,6 +117,8 @@ LANGUAGE_REVIEW_PROMPT = """
 4. 区分“旁注订正”与“学生独立掌握”；student_answer 不抄订正；学生自改（2条以上短划线）后的最终答案才是 student_answer。
 5. 不改写学生原话，不补全缺页，不编造分数，不用Markdown。语言答案要符合小学教材与规范用法。
 6. steps 每项只写思路内容，不自带①、②或1.、2.等步骤编号；若题目用①②③标识句子，引用原句序号时保留原序号即可，不要用圆圈序号当步骤编号。任何“因为/所以/承接”的理由都要写完整具体，写出具体词句对应，不能写成“水里承接塘水”这类半句话。
+7. 英语听力题已在输入前排除。即使输入中混入听力、听写或Listening题，也必须跳过，不解析，不返回case，不据此生成例题或练习。
+8. human_review是用户核查原图后给出的事实：原题、卷面作答、对错和答案不得改写。它不代表解析已审核；你仍需写出具体、完整、可审校的诊断与思路。若不能解释或发现疑点，记uncertain，不得把用户确认的原答改成订正答案，不得虚构卷面旁注订正。
 """ + MARKING_TRACE_RULES + OCR_FIDELITY_RULES + FILL_BLANK_RULES + CONTINUATION_RULES + READING_RULES + REVIEW_COMPLETENESS_RULES + """
 学科解析规则：
 1. 语文选择题必须逐项核对，答案、解析、排除理由必须一致；解析里说“排除”的选项不能又是正确答案，不能把正确项改坏。
@@ -123,6 +130,12 @@ LANGUAGE_REVIEW_PROMPT = """
 9. 审题要求：先标出题目要求（选正确/不正确、填什么、改什么），数清小题数量逐个核对；阅读题先回原文定位关键词句；写完后回读是否回答了所问问题，避免漏题、漏问和答非所问。
 7. 病句题容易出现识别漏掉单字（如“学习并发扬”漏“并”、“读了……使……”漏“使”），必须列入 image_review_refs 看原图逐字核对后再判断，不能按缺字版本硬造病因。
 8. 按要求写句子、写话、口语交际等主观表达题：如果老师没有红笔判错痕迹，学生表达基本合理就判 correct，不要因为语气/句式和某个参考答案不同而硬判 incorrect；有争议标 uncertain。
+9. 图片匹配/看图判断题：不要只凭选项字母或“同上一题”的图片说明猜答案；看不清图片内容时不要直接判错，列入 image_review_refs 看原图核对。学生已改写的答案（如括号内字母被学生自己划掉后在旁边重写）以最终答案为准。
+10. 翻译/书面表达等主观题：老师没有红笔批改时仍要独立逐句检查语法和拼写；有明确错误的按 incorrect 记录并给出规范表达，不能因为卷面没有红笔就一律降为待核对。
+11. 书面表达题头印刷的称呼或已写内容不是学生漏写；先核对题头示例和图片要求，再区分明确漏项、重复表达和可接受的不同表达。参考范文不是唯一答案，不能把语法允许的变体称为绝对错误。
+12. 首字母提示题必须分开读取印刷前缀（a____ 中的a）、学生横线内手写、老师或学生订正。a____旁写utumn是补成autumn；不得因目标词首字母不是a就删掉印刷a。
+13. 英语短文翻译可能跨两张照片续写；先检查上一张底部和下一张顶部连续行，不得诊断为只写前两句。逐句对比中文，区分确错和可接受变体。
+14. 学生自改链、老师批改和订正按时间顺序写入 answer_trace；最终原答须使用用户人工核查确认的版本，不能反过来按订正或模型预期改写。
 """
 
 REPAIR_PROMPT = """
@@ -140,8 +153,11 @@ REPAIR_PROMPT = """
 
 IMAGE_REVIEW_PROMPT = """
 面对这张作业原图，只复核 JSON 指定的编号。逐项看题干、学生原始笔迹、旁注订正和批改划线；保留小题号，独立给出正确答案。看不清或原笔迹与订正无法区分时 status=uncertain 并说明。只有看清作答区确实留白才标 unanswered；若本图是上一张照片的续写或题干在相邻照片，要说明并依据原图完整作答。
+这是一张分页切片：如果本张图里找不到指定题号、作答区或题目所需图片，必须返回 visible_on_image=false、status=uncertain 并在 uncertainty 写“本页未显示该题”，不能根据输入里的旧题干或旧答案直接判 correct/incorrect；只有在本图看清题目、学生作答和批改痕迹时才能判 correct 或 incorrect 并设 visible_on_image=true。
 原图复核必须从照片重新逐字核对题干和选项，不能照抄输入中可能漏字/错位的文字：每条 case 都必须在返回的 question 字段写出从原图重新转录的完整题干和全部选项（包括输入未提供的题也要完整返回 question）。发现输入文本漏字、错字或选项序号错位时，以原图为准校正。排序题要逐项抄出四个选项的①②③序号序列再判断；病句题要检查每个选项里的“使、并、被、把、的、地、得、只有、才、不、没”等单字。
 老师答案位置有红笔长斜线/长横线划过时判错；只有红勾或没有红笔判错痕迹时，不要仅凭独立判断把老师判对的题改列为错题；如果独立判断与卷面明显冲突，先按卷面批改记为 correct 或 uncertain 并说明。
+区分红笔与铅笔：红笔写在括号内/题号旁/选项旁的字母、叉号、长斜线是老师批改或订正，不能误当成学生自改；括号内答案被长斜线划过时记 teacher_mark=incorrect，旁边红笔字母写入 teacher_correction；铅笔短划线才是学生自改，学生改在旁边的答案作为最终 student_answer。特别注意括号内才是学生原答，写在括号外/题号左侧的字母是订正或批注，不要反过来说成“原写括号外的字母，划掉后改括号内”；例如原图写作“A（B）”且长斜线划过括号内 B 时，必须记 student_answer=B、answer=A、teacher_mark=incorrect。
+首字母提示题要分清印刷提示和横线上的学生手写：横线上学生写的第一个字母不是印刷提示，不能抄进题干；题干应保留印刷的空格/首字母。图片匹配/看图题必须逐一辨认图注 A/B/C/D/E 的画面内容（动物、季节、景物）再与句子核对；看不清图片时标 uncertain，不能只凭字母序号把正确匹配判错；学生匹配与画面一致时，即使没有红勾也判 correct。
 """ + MARKING_TRACE_RULES + OCR_FIDELITY_RULES + FILL_BLANK_RULES + READING_RULES
 
 CORE_PROMPT = """
@@ -169,6 +185,7 @@ CORE_PROMPT = """
 
 MODULES_PROMPT = """
 你是小学语文/英语特级教师。根据 confirmed_cases 和 weak_points 编写“知识点梳理与针对性例题”模块，只返回JSON：
+英语只生成非听力内容，不生成听录音、听写、Listening练习或解析。
 {"modules":[{"title":"方法卡主题","idea":"一句核心方法","bullets":["4至5条：原理、正误对比、易错点、检查或记忆口诀"],
 "table":{"headers":["3至4个短表头"],"rows":[["3至5行简明对比/易错例"]]},
 "examples":[{"title":"针对性例题 x｜主题","q":"完整题干，不照抄原题或作业","hint":"一句思路导航","a":"完整解答与检验"}]}]}
@@ -177,6 +194,7 @@ MODULES_PROMPT = """
 
 PRACTICE_PROMPT = """
 你是小学语文/英语老师。根据传入的 modules 编写可打印的分层练习，只返回JSON：
+英语只生成非听力内容，不生成听录音、听写、Listening练习或解析。
 {"基础":{"sections":[{"heading":"一、题型栏目名","items":[{"q":"完整题干，不含答案","lines":0,"answer":"标准答案","explanation":"一句思路、易错提醒或评分要点"}]}]},
 "巩固":{"sections":[...]},
 "挑战":{"sections":[...]}}
@@ -226,6 +244,10 @@ def _merge_continuation_questions(questions: list) -> list:
                     combined = "\n".join(value for value in (left, right) if value)
                     setattr(previous, attribute, combined)
             previous.steps = list(dict.fromkeys((previous.steps or []) + (question.steps or [])))
+            previous.source_images = list(dict.fromkeys(
+                (previous.source_images or [previous.image]) + (question.source_images or [question.image])
+            ))
+            previous.answer_trace.extend(question.answer_trace)
             if question.teacher_mark == "incorrect" and previous.teacher_mark not in {"incorrect", "corrected"}:
                 previous.teacher_mark = "incorrect"
             if question.evidence == "clear" and previous.evidence != "clear":
@@ -245,11 +267,35 @@ def _leading_choice(value: str) -> str:
 
 
 def _needs_text_verification(question: Any) -> bool:
-    """语文病句/排序题依赖单字虚词和序号顺序，容易漏字或错位，需从原图重新读取。"""
+    """依赖小字读音/字形/搭配/虚词/序号的题，OCR 易错一字，需从原图重新读取。"""
     stem = question.question or ""
+    if ("读音" in stem or "搭配不恰当" in stem) and (question.student_answer or ""):
+        return True
     return ("没有语病" in stem or "病句" in stem or "排序" in stem) and (
         "①" in stem or "A." in stem or "A．" in stem or "A、" in stem
     )
+
+
+SUBJECTIVE_PATTERN = re.compile(r"翻译|作文|习作|写话|书面表达|仿写|续写|改写|表达")
+
+
+def _is_subjective_language_question(question: Any) -> bool:
+    combined = " ".join((
+        str(getattr(question, "section", "") or ""),
+        str(getattr(question, "number", "") or ""),
+        str(getattr(question, "question_type", "") or ""),
+        str(getattr(question, "question", "") or "")[:160],
+    ))
+    return bool(SUBJECTIVE_PATTERN.search(combined))
+
+
+def _strip_spurious_hint(stem: str, original: str | None, answer: str, correction: str) -> str:
+    """Compatibility hook: an answer is never evidence for deleting printed text."""
+    return stem
+
+
+def _is_listening(question: Any) -> bool:
+    return is_listening_question(question)
 
 
 def _correction_conflicts(answer: str, correction: str) -> bool:
@@ -278,32 +324,8 @@ CIRCLED_SEQUENCE = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]{3,}")
 
 
 def _sync_sorting_options(stem: str, answer: str, diagnosis: str, steps: list[str]) -> str:
-    """排序题若答案/解析已明确正确序号，但题干选项序号被 OCR 读错，按答案序号校正选项。"""
-    if "排序" not in stem:
-        return stem
-    option_matches = list(re.finditer(r"([A-D])\s*[\.．、]\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫]{3,})", stem))
-    if not option_matches:
-        return stem
-    answer_letter = _leading_choice(answer)
-    if not answer_letter:
-        return stem
-    answer_sequence = CIRCLED_SEQUENCE.search(answer or "")
-    if not answer_sequence:
-        combined = "\n".join([diagnosis or ""] + [str(step) for step in (steps or [])])
-        match = re.search(
-            r"(?:正确顺序|顺序应为|顺序为|答案(?:为|是)?|应为|即)[^①②③④⑤⑥⑦⑧⑨⑩]{0,8}([①②③④⑤⑥⑦⑧⑨⑩]{3,})",
-            combined,
-        )
-        if not match:
-            return stem
-        sequence_text = match.group(1)
-    else:
-        sequence_text = answer_sequence.group(0)
-    option_map = {m.group(1).upper(): m for m in option_matches}
-    target = option_map.get(answer_letter)
-    if not target or target.group(2) == sequence_text:
-        return stem
-    return stem[:target.start(2)] + sequence_text + stem[target.end(2):]
+    """Compatibility hook: never rewrite options to agree with a model answer."""
+    return stem
 
 
 def parse_language_case(raw: dict, question: Any, *, image_reviewed: bool) -> LanguageCase:
@@ -347,12 +369,18 @@ def parse_language_case(raw: dict, question: Any, *, image_reviewed: bool) -> La
             status = "uncertain"
             uncertainty = uncertainty or "卷面旁注订正与独立答案不一致，需核对原卷。"
         elif status == "incorrect" and mark != "incorrect" and not correction:
-            status = "uncertain"
-            uncertainty = uncertainty or (
-                "没有明确老师红笔判错痕迹，独立判断与卷面不一致，需核对原卷批改痕迹。"
-            )
+            trusted_subjective = observed_mark == "none" and _is_subjective_language_question(question)
+            if mark == "correct" or not trusted_subjective:
+                status = "uncertain"
+                uncertainty = uncertainty or (
+                    "没有明确老师红笔判错痕迹，独立判断与卷面不一致，需核对原卷批改痕迹。"
+                )
     elif status == "unanswered":
-        if not image_reviewed or original:
+        missing_page = re.search(
+            r"裁切|未显示|未出现|缺页|看不到|本页只显示",
+            f"{getattr(question, 'uncertainty', '') or ''} {uncertainty}",
+        )
+        if not image_reviewed or original or question.evidence != "clear" or missing_page:
             status = "uncertain"
             uncertainty = uncertainty or "缺少可见空白证据，不判未作答。"
     else:
@@ -361,8 +389,32 @@ def parse_language_case(raw: dict, question: Any, *, image_reviewed: bool) -> La
     stem = _sync_sorting_options(
         text(raw.get("question")) or question.question, answer, diagnosis, steps,
     )
+    stem = _strip_spurious_hint(stem, original, answer, correction)
+    if not image_reviewed and stem != question.question:
+        stem = question.question
+        status = "uncertain"
+        uncertainty = "纯文本复核改写了原题，需原图确认转录。"
+    if image_reviewed and stem != question.question:
+        question.transcription_versions.append({
+            "source": "image_review", "original": question.question, "observed": stem,
+        })
+    approved = getattr(question, "human_review", None)
+    if approved:
+        if (
+            status != approved["status"]
+            or (original and _norm(original) != _norm(approved["student_answer"]))
+            or not human_answer_matches(answer, approved)
+            or (mark in {"correct", "incorrect"} and mark != approved["status"])
+            or approved.get("answer_key_doubt")
+        ):
+            status = "uncertain"
+            uncertainty = approved.get("answer_key_doubt") or "模型解析与人工核查事实不一致，已保留原题和卷面答案供人工讲解。"
+        stem = approved["question"]
+        original = approved["student_answer"]
+        mark = approved["status"]
+        correction = approved.get("teacher_correction") or ""
     return LanguageCase(
-        question, text(raw.get("part"))[:30], headline, label,
+        question, "" if approved else text(raw.get("part"))[:30], headline, label,
         stem,
         original if image_reviewed or _source_answer_matches(question, original) else question.student_answer,
         status, topic, answer, diagnosis, steps, check, text(raw.get("evidence")),
@@ -396,8 +448,8 @@ def _review_batch(gateway: ModelGateway, route: str | None, subject: str, grade:
         return result
 
 
-def _page_half_paths(image_path: Path, directory: Path) -> list[Path]:
-    """把并排两页照片切成左右两半，提升原图复核时的小字/序号识别清晰度。"""
+def _page_half_paths(image_path: Path, directory: Path, layout_text: str = "") -> list[Path]:
+    """把并排两页/三页照片切成页面切片，提升原图复核时的小字/序号识别清晰度。"""
     try:
         from PIL import Image
     except ImportError:
@@ -409,13 +461,28 @@ def _page_half_paths(image_path: Path, directory: Path) -> list[Path]:
             width, height = image.size
             if width < height * 1.15:
                 return []
+            if re.search(r"三栏|三页|三列|3栏|3页|3列", layout_text):
+                boxes = (
+                    (0, 0, int(width * 0.36), height),
+                    (int(width * 0.32), 0, int(width * 0.68), height),
+                    (int(width * 0.64), 0, width, height),
+                )
+            else:
+                boxes = (
+                    (0, 0, int(width * 0.52), height),
+                    (int(width * 0.48), 0, width, height),
+                )
             outputs = []
-            for index, box in enumerate((
-                (0, 0, int(width * 0.52), height),
-                (int(width * 0.48), 0, width, height),
-            ), 1):
+            for index, box in enumerate(boxes, 1):
                 target = directory / f"{image_path.stem}-page{index}{image_path.suffix or '.jpg'}"
-                image.crop(box).save(target, quality=95)
+                crop = image.crop(box)
+                scale = min(2.0, 2600 / max(crop.width, crop.height))
+                if scale > 1.05:
+                    crop = crop.resize(
+                        (int(crop.width * scale), int(crop.height * scale)),
+                        Image.Resampling.LANCZOS,
+                    )
+                crop.save(target, quality=95)
                 outputs.append(target)
             return outputs
     except (OSError, ValueError):
@@ -456,10 +523,13 @@ def _text_recheck_case(gateway: ModelGateway, task: dict, question: Any,
 
 
 def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
-                    experience_store=None) -> tuple[list, list[LanguageCase]]:
+                     experience_store=None) -> tuple[list, list[LanguageCase]]:
+    recognized = exclude_english_listening(recognized, task["subject"])
     questions = _merge_continuation_questions(collect_questions(recognized))
+    apply_approved_language_reviews(task, questions, recognized)
+    resolve_text_contexts(questions)
     if not questions:
-        raise ValueError("没有识别到可用的题目，无法生成个性化教材")
+        return [], []
     subject = task["subject"]
     grade = task.get("grade") or "小学"
     route = gateway.routing.review or gateway.routing.material
@@ -468,6 +538,8 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
         query = " ".join(q.question[:200] for q in questions[:30])
         experience_prompt = experience_store.build_experience_prompt(
             subject=subject, grade=grade, query=query,
+            question_types=[getattr(q, "question_type", "") for q in questions if getattr(q, "question_type", "")],
+            task_id=task.get("task_id"),
         )
         stats = experience_store.stats(subject)
         application_logger.info(
@@ -475,7 +547,7 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
             subject, stats.get("rule", 0), stats.get("exemplar", 0), len(experience_prompt),
         )
     # Cover every question (up to a safety cap of 96) so later pages are never skipped.
-    batches = [questions[i:i + 12] for i in range(0, min(len(questions), 96), 12)]
+    batches = [questions[i:i + 12] for i in range(0, len(questions), 12)]
     total_batches = len(batches)
     application_logger.info(
         "%s卷面分批复核开始：题目=%s道，分%s批",
@@ -489,6 +561,14 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
             subject, batch_no, total_batches, batch[0].ref, batch[-1].ref, len(batch),
         )
         result = _review_batch(gateway, route, subject, grade, batch, extra_prompt=experience_prompt)
+        returned = {text(raw.get("ref")) for raw in objects(result.get("cases"))}
+        missing = [q for q in batch if q.ref not in returned]
+        if missing:
+            application_logger.warning("%s复核补缺：缺少%s题，单独重试", subject, len(missing))
+            retry = _review_batch(gateway, route, subject, grade, missing,
+                                  extra_prompt=experience_prompt)
+            result.setdefault("cases", []).extend(objects(retry.get("cases")))
+            result.setdefault("image_review_refs", []).extend(lines(retry.get("image_review_refs")))
         application_logger.info(
             "%s卷面分批复核完成：第%s/%s批，返回案例=%s，需看原图=%s",
             subject, batch_no, total_batches,
@@ -524,6 +604,8 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
         )
     for ref, cases in proposed.items():
         question = by_ref[ref]
+        if question.human_review:
+            continue
         for case in cases:
             if (
                 case.uncertainty.startswith("卷面旁注订正与独立答案不一致")
@@ -534,19 +616,26 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
             ):
                 recheck_refs.append(ref)
                 break
+            if (
+                case.status == "uncertain"
+                and not _is_listening(question)
+                and re.search(r"需看原图|原图核对|识别有误|可能识别|看不清|核对原卷", case.uncertainty or "")
+            ):
+                recheck_refs.append(ref)
+                break
     # 语文病句/排序题依赖单字虚词和序号顺序，文字识别极易漏字或错位，统一看原图核对题干和选项原文。
     for question in questions:
-        if _needs_text_verification(question):
+        if not question.human_review and _needs_text_verification(question):
             recheck_refs.append(question.ref)
     image_refs.extend(recheck_refs + missing_refs)
     # Vision re-review only for refs the reviewer asked to see or that need recheck; max 3 images.
-    # Audio-only items can never be resolved by looking at the paper photo.
-    listening = re.compile(r"听录音|听力|所听|听两遍|听对话|听短文")
-    usable_refs = [ref for ref in dict.fromkeys(image_refs) if not listening.search(by_ref[ref].question)]
+    # Audio-only items cannot resolve answer correctness from the photo; their teacher marks are handled above.
+    usable_refs = [ref for ref in dict.fromkeys(image_refs)
+                   if not _is_listening(by_ref[ref]) and not by_ref[ref].human_review]
     image_groups: dict[str, list] = defaultdict(list)
     for ref in usable_refs:
         image_groups[by_ref[ref].image].append(by_ref[ref])
-    selected = sorted(image_groups, key=lambda name: -len(image_groups[name]))[:3]
+    selected = sorted(image_groups, key=lambda name: -len(image_groups[name]))
     if selected:
         application_logger.info(
             "%s原图复核开始：待看原图=%s张（%s）",
@@ -565,12 +654,15 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
                 0 if (q.teacher_mark in {"incorrect", "corrected"} or q.teacher_correction) else 1,
                 0 if _needs_text_verification(q) else 1,
             ),
-        )[:6]
+        )
         sensitive = [q for q in group if _needs_text_verification(q)]
         normal = [q for q in group if not _needs_text_verification(q)]
         image_path = Path(task["source_folder"]) / name
         layout_text = layout_by_image.get(name, "")
-        side_by_side = any(token in layout_text for token in ("并排", "左右两页", "两页"))
+        side_by_side = any(
+            token in layout_text
+            for token in ("并排", "左右两页", "两页", "三栏", "三页", "三列", "从左到右分为")
+        )
         refs = {q.ref for q in group}
         raw_by_ref: dict[str, dict] = {}
 
@@ -588,21 +680,32 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
                 question_text = text(raw.get("question"))
                 diagnosis_text = text(raw.get("diagnosis"))
                 headline_text = text(raw.get("headline"))
+                combined_text = " ".join((
+                    question_text, diagnosis_text, headline_text,
+                    text(raw.get("uncertainty")), text(raw.get("evidence")),
+                ))
+                strong_missing = re.search(
+                    r"本页未显示|本图未显示|未出现在本图|本页只显示|找不到.{0,6}题|不在本图",
+                    combined_text,
+                )
+                if strong_missing:
+                    continue
                 missing_here = (
                     "本页未显示" in question_text or "未出现在本图" in diagnosis_text
                     or "题干缺失" in headline_text or "本页只显示" in diagnosis_text
+                    or "裁切" in diagnosis_text or "看不到" in diagnosis_text
                 )
-                if status == "uncertain" and missing_here:
+                if status in {"uncertain", "unanswered"} and missing_here:
                     continue
-                existing = raw_by_ref.get(ref)
-                if existing is None or (
-                    status in {"correct", "incorrect"}
-                    and text(existing.get("status")) not in {"correct", "incorrect"}
-                ):
-                    raw_by_ref[ref] = raw
+                if raw.get("visible_on_image") is False:
+                    continue
+                raw_by_ref[ref] = merge_image_result(raw_by_ref.get(ref), raw)
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            halves = _page_half_paths(image_path, Path(temp_dir)) if side_by_side else []
+            halves = (
+                _page_half_paths(image_path, Path(temp_dir), layout_text)
+                if side_by_side else []
+            )
             calls: list[tuple[list, list[dict], bool]] = []
             for start in range(0, len(sensitive), 2):
                 chunk = sensitive[start:start + 2]
@@ -612,9 +715,29 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
                             "排序题注意‘塘水清如明镜’应紧接‘水里倒映蓝天白云’这类直接承接，不要被其他景色隔开。",
                 } for q in chunk]
                 calls.append((chunk, payload, bool(halves)))
-            if normal:
-                calls.append((normal[:4], [q.model_data() for q in normal[:4]], False))
+            for start in range(0, len(normal), 4):
+                chunk = normal[start:start + 4]
+                calls.append((chunk, [q.model_data() for q in chunk], bool(halves)))
+            located = [q for q in group if q.bbox]
+            for q in located:
+                target = crop_question(image_path, q.bbox, Path(temp_dir), q.ref)
+                if target is None:
+                    continue
+                for i, (chunk, payload, use_halves) in enumerate(calls):
+                    if q in chunk:
+                        filtered = [(a, b) for a, b in zip(chunk, payload) if a is not q]
+                        calls[i] = ([a for a, _ in filtered], [b for _, b in filtered], use_halves)
+                try:
+                    response = gateway.generate_json(
+                        gateway.routing.vision_primary, IMAGE_REVIEW_PROMPT + LANGUAGE_REVIEW_PROMPT,
+                        {"subject": subject, "grade": grade, "questions": [q.model_data()]}, image_path=target,
+                    )
+                    record_raws(response)
+                except (ModelGatewayError, RuntimeError, OSError, TimeoutError) as exc:
+                    application_logger.warning("题目定位复核失败，保留待核对：%s %s", q.ref, exc)
             for run_group, payload_questions, use_halves in calls:
+                if not run_group:
+                    continue
                 targets = halves if use_halves else [image_path]
                 for target in targets:
                     try:
@@ -634,6 +757,9 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
                         application_logger.warning("%s原图复核未完成，保留待核对：%s %s", subject, target.name, exc)
         for ref, raw in raw_by_ref.items():
             case = parse_language_case(raw, by_ref[ref], image_reviewed=True)
+            if raw.get("_conflict"):
+                proposed[ref] = [case]
+                continue
             if case.status == "correct" and case.mark == "incorrect":
                 corrected = _text_recheck_case(gateway, task, by_ref[ref], case)
                 if corrected and corrected.status in {"correct", "incorrect"}:
@@ -645,7 +771,13 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
     cases: list[LanguageCase] = []
     for question in questions:
         seen = set()
-        for case in proposed.get(question.ref, []):
+        reviewed = proposed.get(question.ref, [])
+        if not reviewed:
+            reviewed = [parse_language_case({
+                "status": "uncertain", "student_answer": question.student_answer,
+                "uncertainty": "模型未返回该小题，保留原题供人工讲解。",
+            }, question, image_reviewed=False)]
+        for case in reviewed:
             if case.part in seen:
                 continue
             seen.add(case.part)
@@ -667,6 +799,8 @@ def question_records(task: dict, questions: list, cases: list[LanguageCase]) -> 
         by_ref[case.question.ref].append(case)
     records = []
     for question in questions:
+        if task.get("subject") == "英语" and is_listening_question(question):
+            continue
         reviewed = by_ref.get(question.ref, [])
         for case in reviewed or [None]:
             safe_status = case.status if case else "uncertain"
@@ -678,24 +812,33 @@ def question_records(task: dict, questions: list, cases: list[LanguageCase]) -> 
             topic = case.topic if case and safe_status in {"correct", "incorrect"} else ""
             topic_id = hashlib.sha256(f"{task['subject']}|{task.get('grade')}|{topic}".encode()).hexdigest()[:16] if topic else None
             conflict_note = "卷面批改与独立解题不一致，请核对原卷。" if case and case.conflict else ""
+            approved = question.human_review
+            if approved:
+                safe_status = approved["status"]
+                evidence = "clear"
             records.append(QuestionResult(
                 question_record_id=f"{task['task_id']}-{question.ref}" + (f"-{case.id.rsplit('-', 1)[1]}" if case else ""),
                 question_number=question.number + (f"（{case.part}）" if case and case.part else ""),
-                question_text=case.stem if case else question.question,
-                student_answer_raw=case.original if case else question.student_answer,
-                teacher_correction_raw=case.correction or None if case else None,
-                teacher_correction_status="clear" if case and case.correction else "none",
+                question_text=approved["question"] if approved else (case.stem if case else question.question),
+                student_answer_raw=approved["student_answer"] if approved else (case.original if case else question.student_answer),
+                teacher_correction_raw=(approved.get("teacher_correction") if approved else (case.correction or None if case else None)),
+                teacher_correction_status="clear" if (
+                    approved.get("teacher_correction") if approved else case and case.correction) else "none",
                 independent_retry_answer=None,
-                correct_answer=case.answer or None if case and case.status in {"correct", "incorrect"} else None,
+                correct_answer=approved["answer"] if approved else (
+                    case.answer or None if case and case.status in {"correct", "incorrect"} else None),
                 answer_status=safe_status, evidence_status=evidence,
                 knowledge_point_id=f"lang-{topic_id}" if topic_id else None,
                 knowledge_point_name=topic or None,
                 uncertainty_reason=conflict_note or (case.uncertainty if case else "") or question.uncertainty
                 or ("本次未确认原作答或未逐题复核。" if safe_status == "uncertain" else None),
                 source_image=question.image, image_hash=question.image_hash,
-                verification_source="model_review_with_image" if case and case.image_reviewed else ("model_review" if case else "unreviewed"),
+                verification_source="human_review" if approved else (
+                    "model_review_with_image" if case and case.image_reviewed else ("model_review" if case else "unreviewed")),
                 verification_rule_version=LANGUAGE_MATERIAL_VERSION,
                 calculation_steps=question.steps,
+                analysis_status=case.audit_status if case else "unavailable",
+                evidence_payload=question_evidence(question, analysis_status=case.audit_status if case else "unavailable"),
             ))
     return records
 
@@ -776,18 +919,38 @@ def compile_language_pipeline(
     gateway: ModelGateway, task: dict, recognized: list[dict], failures: list[str],
     experience_store=None,
 ) -> tuple[list[QuestionResult], "MaterialData"]:
+    try:
+        return _compile_language_pipeline(gateway, task, recognized, failures, experience_store)
+    except (ModelGatewayError, ValueError) as exc:
+        application_logger.warning("%s精讲未能发布，保留原题转人工讲解：%s", task["subject"], exc)
+        recognized = exclude_english_listening(recognized, task["subject"])
+        questions = _merge_continuation_questions(collect_questions(recognized))
+        apply_approved_language_reviews(task, questions, recognized)
+        resolve_text_contexts(questions)
+        for q in questions:
+            q.human_review = q.human_review or {}
+        return question_records(task, questions, []), manual_only_material(task, questions, [])
+
+
+def _compile_language_pipeline(
+    gateway: ModelGateway, task: dict, recognized: list[dict], failures: list[str],
+    experience_store=None,
+) -> tuple[list[QuestionResult], "MaterialData"]:
     """Review + compile in one entry so a task pays for review only once."""
     subject = task["subject"]
     grade = task.get("grade") or "小学"
+    recognized = exclude_english_listening(recognized, subject)
     questions, cases = review_language(
         gateway, task, recognized, experience_store=experience_store,
     )
     records = question_records(task, questions, cases)
-    confirmed = [c for c in cases if c.status in {"correct", "incorrect"}]
-    wrong_cases = [c for c in confirmed if c.status == "incorrect"]
+    confirmed = [c for c in cases if c.status in {"correct", "incorrect"} and not c.conflict]
+    wrong_cases = [c for c in confirmed if c.status == "incorrect" and not c.conflict]
     correct_cases = [c for c in confirmed if c.status == "correct" and not c.conflict]
     if not confirmed or not wrong_cases:
-        raise ValueError("本次没有足够清晰、已复核的错题证据，无法生成个性化教材")
+        for c in cases:
+            c.audit_status = "not_selected"
+        return question_records(task, questions, cases), manual_only_material(task, questions, cases)
     full_set = len(recognized) >= 3 and len(confirmed) >= 5
     run = gateway.routing.material
     module_count = 4 if full_set else 2
@@ -875,7 +1038,11 @@ def compile_language_pipeline(
         if attempt:
             application_logger.warning("%s知识梳理模块第%s稿数量不足，正在重试", subject, attempt)
         response = gateway.generate_json(run, MODULES_PROMPT, {**module_prompt_context, "validation_feedback": module_error})
-        modules = [m for raw in objects(response.get("modules")) if (m := _normalise_module(raw))]
+        modules = [
+            m for raw in objects(response.get("modules"))
+            if not (subject == "英语" and is_listening_question({"question_text": str(raw)}))
+            if (m := _normalise_module(raw))
+        ]
         if len(modules) >= (3 if full_set else 2):
             break
         module_error = f"上一稿只有 {len(modules)} 个合格模块，请补足 {module_count} 个模块，每个含4条bullet、对比表、2道例题。"
@@ -889,6 +1056,7 @@ def compile_language_pipeline(
         return [{
             "id": f"错题{index:02d}", "ref": ref, "question": wrong_by_ref[ref].stem,
             "student_answer": wrong_by_ref[ref].original, "answer": wrong_by_ref[ref].answer,
+            "human_review": wrong_by_ref[ref].question.human_review or None,
             "diagnosis": wrong_by_ref[ref].diagnosis, "steps": wrong_by_ref[ref].steps,
             "check": wrong_by_ref[ref].check,
         } for index, ref in enumerate(chosen_refs, 1)]
@@ -915,7 +1083,8 @@ def compile_language_pipeline(
         rejected = _call_audit(gateway, task, error_items + example_items)
     except (ModelGatewayError, ValueError) as exc:
         application_logger.warning("%s独立审校未完成，采用结构与证据校验：%s", subject, exc)
-        audit_note = ""
+        rejected = {item["id"]: "独立审校未完成，转人工讲解"
+                    for item in error_items + example_items}
     if rejected:
         application_logger.warning("%s审校退回 %s 项：%s", subject, len(rejected), "；".join(f"{k}:{v}" for k, v in list(rejected.items())[:5]))
     else:
@@ -944,6 +1113,7 @@ def compile_language_pipeline(
                     "current_answer": case.answer, "current_diagnosis": case.diagnosis,
                     "current_steps": case.steps, "current_check": case.check,
                     "audit_reason": rejected_errors[item_id],
+                    "human_review": case.question.human_review or None,
                 })
             example_payload = []
             for mi, module in enumerate(modules, 1):
@@ -984,6 +1154,10 @@ def compile_language_pipeline(
                 steps = lines(raw.get("steps"))
                 check = text(raw.get("check"))
                 if not (answer and diagnosis and steps):
+                    continue
+                approved = case.question.human_review
+                if approved and not human_answer_matches(answer, approved):
+                    application_logger.warning("解析修订不得改变人工确认答案：题号=%s", case.question.number)
                     continue
                 case.answer = answer
                 case.diagnosis = diagnosis
@@ -1049,6 +1223,8 @@ def compile_language_pipeline(
                             rejection_reason=previous_rejected[item_id],
                             corrected_diagnosis=case.diagnosis,
                             source_task_id=task.get("task_id"),
+                            question_type=getattr(case.question, "question_type", "") or "",
+                            topic=case.topic or "综合",
                         )
                     except Exception:
                         pass
@@ -1066,10 +1242,14 @@ def compile_language_pipeline(
     kept_refs = []
     for index, ref in enumerate(chosen_refs, 1):
         if f"错题{index:02d}" in rejected:
+            wrong_by_ref[ref].status = "uncertain"
+            wrong_by_ref[ref].uncertainty = "精讲审核未通过，已转人工讲解。"
             continue
         kept_refs.append(ref)
-    if len(kept_refs) < error_min:
-        raise ValueError("独立审校退回的错题过多，无法保证内容正确，请重试或人工复核")
+    if not kept_refs:
+        for c in cases:
+            c.audit_status = "rejected" if c.status == "incorrect" else "not_selected"
+        return question_records(task, questions, cases), manual_only_material(task, questions, cases)
     application_logger.info(
         "%s证据汇总：题目=%s，复核案例=%s，确认错题=%s，正确=%s，精讲=%s，知识卡=%s",
         subject, len(questions), len(cases), len(wrong_cases), len(correct_cases), len(kept_refs), len(modules),
@@ -1080,7 +1260,9 @@ def compile_language_pipeline(
         module["examples"] = [ex for ei, ex in enumerate(module["examples"], 1) if f"例题{mi}.{ei}" not in rejected]
     modules = [m for m in modules if m["examples"]]
     if len(modules) < 2:
-        raise ValueError("独立审校退回的例题过多，知识模块不足")
+        for c in cases:
+            c.audit_status = "unavailable"
+        return question_records(task, questions, cases), manual_only_material(task, questions, cases)
 
     # ---------- practice: generate missing, validate, audit, one repair loop ----------
     requested = dict(zip(LEVELS, (8, 6, 4) if full_set else (4, 3, 2)))
@@ -1121,6 +1303,10 @@ def compile_language_pipeline(
                 for item_index, item in enumerate(objects(sec.get("items")), 1):
                     q = clean(item.get("q"), 600)
                     answer = clean(item.get("answer"), 600)
+                    if subject == "英语" and is_listening_question({
+                        "section_title": heading, "question_text": q,
+                    }):
+                        continue
                     if not q or not answer or _norm(q) in seen:
                         continue
                     lines_n = item.get("lines")
@@ -1278,6 +1464,7 @@ def compile_language_pipeline(
         },
         "errors_title": ERROR_TITLES.get(subject, "错题精讲"), "errors_intro": "先遮住“正确思路”，试着说出卡在哪一步，再对照方法与检验。",
         "errors": clean_cards,
+        "manual_review": build_manual_review(questions, cases, chosen_cases),
         "modules_intro": "把规则变成可执行的步骤，再用针对性例题检验；每张卡都对应本周卷面证据。",
         "modules": theme_modules,
         "practice": {
@@ -1337,6 +1524,7 @@ def compile_language_pipeline(
         study_suggestion=premium["study"]["subtitle"], study_steps=[f"{r[0]}：{r[1]}" for r in premium["study"]["rounds"] if len(r) >= 2],
         parent_guidance=" ".join(premium["parent"]["intro"]), parent_checklist=premium["parent"]["check"],
     )
+    material.manual_review = premium["manual_review"]
     if experience_store is not None:
         added = 0
         for case in chosen_cases:
@@ -1350,6 +1538,7 @@ def compile_language_pipeline(
                     steps=case.steps, check=case.check,
                     question_type=getattr(case.question, "question_type", "") or "",
                     source_task_id=task.get("task_id"),
+                    topic=case.topic or "综合",
                 ))
             except Exception:
                 continue
@@ -1358,11 +1547,17 @@ def compile_language_pipeline(
             "%s经验库更新完成：新增范例=%s条，当前规则=%s条、范例=%s条",
             subject, added, stats.get("rule", 0), stats.get("exemplar", 0),
         )
+    chosen_ids = {id(c) for c in chosen_cases}
+    rejected_ids = {id(wrong_by_ref[ref]) for index, ref in enumerate(chosen_refs, 1)
+                    if f"错题{index:02d}" in rejected}
+    for c in cases:
+        c.audit_status = ("passed" if id(c) in chosen_ids else
+                          "rejected" if id(c) in rejected_ids else "not_selected")
     application_logger.info(
         "%s教材排版数据组装完成：错题卡=%s，方法卡=%s，分层练习=%s道",
         subject, len(clean_cards), len(theme_modules), total_exercises,
     )
-    return records, material
+    return question_records(task, questions, cases), material
 
 
 def _readable(value: Any, sources: dict[str, str]) -> str:

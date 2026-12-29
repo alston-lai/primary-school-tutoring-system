@@ -77,6 +77,8 @@ class QuestionResult:
     verification_source: str | None = None
     verification_rule_version: str | None = None
     calculation_steps: list[str] | None = None
+    analysis_status: str = "unreviewed"
+    evidence_payload: dict | None = None
 
 
 class LearningRepository:
@@ -92,6 +94,7 @@ class LearningRepository:
         subject: str,
         textbook_snapshot: str | None,
         questions: Iterable[QuestionResult],
+        update_existing: bool = False,
     ) -> list[str]:
         saved_ids: list[str] = []
         now = utc_now()
@@ -115,6 +118,21 @@ class LearningRepository:
                     (question_id,),
                 ).fetchone()
                 if existing:
+                    if update_existing:
+                        connection.execute(
+                            "UPDATE question_records SET question_text=?, student_answer_raw=?, "
+                            "teacher_correction_raw=?, teacher_correction_status=?, correct_answer=?, "
+                            "answer_status=?, evidence_status=?, uncertainty_reason=?, verification_source=?, "
+                            "verification_rule_version=?, analysis_status=?, evidence_payload=? "
+                            "WHERE question_record_id=? AND task_id=?",
+                            (question.question_text, question.student_answer_raw,
+                             question.teacher_correction_raw, question.teacher_correction_status,
+                             question.correct_answer, answer_status, evidence_status,
+                             question.uncertainty_reason, question.verification_source,
+                             question.verification_rule_version, question.analysis_status,
+                             json.dumps(question.evidence_payload or {}, ensure_ascii=False),
+                             question_id, task_id),
+                        )
                     saved_ids.append(question_id)
                     continue
 
@@ -158,6 +176,10 @@ class LearningRepository:
                         question.verification_rule_version,
                         now,
                     ),
+                )
+                connection.execute(
+                    "UPDATE question_records SET analysis_status=?, evidence_payload=? WHERE question_record_id=?",
+                    (question.analysis_status, json.dumps(question.evidence_payload or {}, ensure_ascii=False), question_id),
                 )
 
                 if question.knowledge_point_id:

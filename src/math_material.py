@@ -174,6 +174,20 @@ class MathQuestion:
     continuation: bool = False
     question_type: str = ""
     diagram: str = ""
+    section: str = ""
+    human_review: dict = field(default_factory=dict)
+    raw_evidence: dict = field(default_factory=dict)
+    bbox: list | None = None
+    context_ref: str = ""
+    context_source: str = ""
+    source_images: list = field(default_factory=list)
+    answer_trace: list = field(default_factory=list)
+    transcription_versions: list = field(default_factory=list)
+    printed_prefix: str = ""
+    student_written_suffix: str = ""
+    assembled_word: str = ""
+    diagram_relations: list = field(default_factory=list)
+    diagram_target: dict = field(default_factory=dict)
 
     @property
     def source(self) -> str:
@@ -182,6 +196,7 @@ class MathQuestion:
     def model_data(self) -> dict:
         return {
             "ref": self.ref, "source": self.source, "question": self.question,
+            "section_title": self.section or None,
             "context": self.context or None,
             "diagram": self.diagram or None,
             "student_answer": self.student_answer, "evidence": self.evidence,
@@ -192,6 +207,10 @@ class MathQuestion:
             "observed_marking_evidence": self.marking_evidence or None,
             "continuation_of_previous": self.continuation,
             "question_type": self.question_type or None,
+            "human_review": self.human_review or None,
+            "question_bbox": self.bbox, "context_ref": self.context_ref or None,
+            "answer_trace": self.answer_trace, "printed_prefix": self.printed_prefix,
+            "diagram_relations": self.diagram_relations, "diagram_target": self.diagram_target,
         }
 
 
@@ -213,6 +232,8 @@ class MathCase:
     uncertainty: str
     image_reviewed: bool
     rule_verified: bool = False
+    human_verified: bool = False
+    audit_status: str = "unreviewed"
     id: str = field(init=False, default="")
 
     @property
@@ -270,6 +291,17 @@ def collect_questions(recognized: list[dict]) -> list[MathQuestion]:
                 continuation=continuation,
                 question_type=text(raw.get("question_type")),
                 diagram=text(raw.get("diagram_description")),
+                section=text(raw.get("section_title")),
+                raw_evidence=dict(raw),
+                bbox=raw.get("question_bbox"),
+                context_ref=text(raw.get("context_ref")),
+                source_images=[item["file"]],
+                answer_trace=objects(raw.get("answer_trace")),
+                printed_prefix=text(raw.get("printed_prefix")),
+                student_written_suffix=text(raw.get("student_written_suffix")),
+                assembled_word=text(raw.get("assembled_word")),
+                diagram_relations=objects(raw.get("diagram_relations")),
+                diagram_target=raw.get("diagram_target") if isinstance(raw.get("diagram_target"), dict) else {},
             ))
     return questions
 
@@ -295,6 +327,17 @@ def parse_case(raw: dict, question: MathQuestion, *, image_reviewed: bool) -> Ma
     diagnosis = re.sub(r"[^。！？\n]*(?:教师|老师|红笔)[^。！？\n]*误判[^。！？\n]*[。！？]?", "", diagnosis).strip()
     checks = raw.get("checks")
     numeric_checked = verify_math_checks(checks)
+    if question.diagram_relations and question.diagram_target:
+        from .evidence import diagram_distance
+        try:
+            expected = diagram_distance(question.diagram_relations, question.diagram_target)
+            number = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)\s*(?:米|厘米|元|千克|袋|名)?\s*", answer)
+            if expected is not None and number and abs(float(number.group(1)) - expected) > 1e-6:
+                status = "uncertain"
+                uncertainty = "答案与图示端点关系不一致，需核对原图。"
+        except ValueError as exc:
+            status = "uncertain"
+            uncertainty = str(exc)
     if status in {"correct", "incorrect"}:
         if not image_reviewed and (question.evidence != "clear" or not answer_found):
             status = "uncertain"
@@ -306,11 +349,28 @@ def parse_case(raw: dict, question: MathQuestion, *, image_reviewed: bool) -> Ma
             uncertainty = "解题所列算式未通过程序复算。"
     elif status != "unanswered" or not image_reviewed or original:
         status = "uncertain"
+    raw_mark = text(raw.get("teacher_mark"))
+    observed_mark = question.teacher_mark
+    if raw_mark == "corrected":
+        raw_mark = "incorrect"
+    if observed_mark == "corrected":
+        observed_mark = "incorrect"
+    if not image_reviewed:
+        mark = "unknown"
+    elif raw_mark in {"correct", "incorrect"} and observed_mark in {"correct", "incorrect"} and raw_mark != observed_mark:
+        # 两次视觉复核对批改符号判断相反时，不把误读的对勾/叉号当成批改冲突依据。
+        mark = "unknown"
+    elif raw_mark in {"correct", "incorrect"}:
+        mark = raw_mark
+    elif observed_mark in {"correct", "incorrect"}:
+        mark = observed_mark
+    else:
+        mark = "unknown"
     return MathCase(
         question, text(raw.get("part"))[:40], text(raw.get("question")) or question.question,
         original if image_reviewed or answer_found else question.student_answer,
         status, topic, answer, diagnosis, steps, check, numeric_checked,
-        text(raw.get("teacher_mark")) if image_reviewed else "unknown",
+        mark,
         text(raw.get("teacher_correction")) if image_reviewed else "",
         uncertainty, image_reviewed,
     )
@@ -360,7 +420,7 @@ def _expand_grouped_math_questions(questions: list[MathQuestion]) -> list[MathQu
                 context="", teacher_mark=mark,
                 teacher_correction="", student_edit="",
                 marking_evidence=mentions, continuation=False,
-                question_type=question.question_type, diagram="",
+                question_type=question.question_type, diagram="", section=question.section,
             ))
     if len(expanded) != len(questions):
         application_logger.info(
@@ -383,11 +443,15 @@ def review_math(
     questions = _expand_grouped_math_questions(collect_questions(recognized))
     if not questions:
         raise ValueError("没有识别到可用的数学题目，无法生成个性化教材")
+    from .human_math_review import approved_questions
+    approved = approved_questions(task, questions)
     experience_prompt = ""
     if experience_store is not None:
         experience_prompt = experience_store.build_experience_prompt(
             subject="数学", grade=task.get("grade"),
             query=" ".join(q.question[:200] for q in questions[:30]),
+            question_types=[q.question_type for q in questions if q.question_type],
+            task_id=task.get("task_id"),
         )
         stats = experience_store.stats("数学")
         application_logger.info(
@@ -406,7 +470,8 @@ def review_math(
     task_id = task.get("task_id") or "-"
     context = {"grade": task["grade"], "subject": "数学"}
     # 小批量：Qwen3.5 备用路由的隐藏 thinking 会占用 completion 预算，6题/批比12题更稳。
-    batches = [questions[index:index + 6] for index in range(0, len(questions), 6)]
+    automatic_questions = [q for q in questions if q.ref not in approved]
+    batches = [automatic_questions[index:index + 6] for index in range(0, len(automatic_questions), 6)]
     application_logger.info(
         "数学分批复核：task_id=%s，题目=%s，批次数=%s，模型=%s",
         task_id, len(questions), len(batches), route,
@@ -428,7 +493,7 @@ def review_math(
             for start in range(0, len(batch), 4):
                 try:
                     part = gateway.generate_json(
-                        route, review_instructions + "\n本次只选最典型的三项。",
+                        route, review_instructions + "\n逐题返回本批全部小题，不得只选典型题。",
                         {**context, "questions": data["questions"][start:start + 4]},
                     )
                     result["cases"].extend(objects(part.get("cases")))
@@ -441,20 +506,42 @@ def review_math(
                 "数学分批复核进度：task_id=%s，已完成批次=%s/%s（%s–%s）",
                 task_id, progress["done"], len(batches), batch[0].ref, batch[-1].ref,
             )
+        returned = {text(raw.get("ref")) for raw in objects(result.get("cases"))}
+        missing = [q for q in batch if q.ref not in returned and q.evidence == "clear"]
+        if missing:
+            try:
+                retry = gateway.generate_json(route, review_instructions,
+                                              {**context, "questions": [q.model_data() for q in missing]})
+                result.setdefault("cases", []).extend(objects(retry.get("cases")))
+                result.setdefault("image_review_refs", []).extend(lines(retry.get("image_review_refs")))
+            except ModelGatewayError:
+                application_logger.warning("数学复核补缺未完成，转人工：%s", [q.ref for q in missing])
         return result
 
-    with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
-        results = list(pool.map(review_batch, batches))
+    results = []
+    if batches:
+        with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
+            results = list(pool.map(review_batch, batches))
 
     by_ref = {question.ref: question for question in questions}
     proposed = defaultdict(list)
+    for ref, raw in approved.items():
+        q = by_ref[ref]
+        proposed[ref] = [MathCase(
+            q, "", raw["question"], raw["student_answer"], "incorrect",
+            raw["topic"], raw["answer"], raw["diagnosis"], raw["steps"],
+            raw["check"], False, "incorrect", "", "", True,
+            rule_verified=True, human_verified=True,
+        )]
     image_refs = [
         q.ref for q in questions
-        if ("图形" in q.question and "周长和面积" in q.question)
+        if q.ref not in approved and (("图形" in q.question and "周长和面积" in q.question)
         or (re.search(r"走\d+步.*?\d+秒", q.question) and "表格" in q.question and "保留整数" in q.question)
-        or _is_diagram_question(q)
+        or _is_diagram_question(q))
     ]
     for question in questions:
+        if question.ref in approved:
+            continue
         if question.evidence != "clear":
             continue
         for raw in solve_recognized(question.question, question.student_answer):
@@ -473,6 +560,8 @@ def review_math(
         image_refs.extend(ref for ref in lines(result.get("image_review_refs")) if ref in batch_refs)
     # 老师明确判错但还没有程序校验/图示复核的题，也要看原图确认学生作答和批改痕迹。
     for question in questions:
+        if question.ref in approved:
+            continue
         if question.teacher_mark in {"incorrect", "corrected"} and question.ref not in image_refs:
             if not any(case.rule_verified for case in proposed.get(question.ref, [])):
                 image_refs.append(question.ref)
@@ -488,12 +577,12 @@ def review_math(
                 case.status = "uncertain"
                 case.uncertainty = case.uncertainty or "识别结果缺少图示或笔迹证据，需看原卷。"
     mandatory = list(dict.fromkeys(by_ref[ref].image for ref in image_refs[:4]))
-    selected = list(dict.fromkeys(mandatory + sorted(image_groups, key=lambda name: -len(image_groups[name]))))[:4]
+    selected = list(dict.fromkeys(mandatory + sorted(image_groups, key=lambda name: -len(image_groups[name]))))
 
     def review_image(name: str) -> tuple[list[MathQuestion], list[dict]]:
         ordered = image_groups[name]
-        diagram_group = [q for q in ordered if _is_diagram_question(q)][:4]
-        normal_group = [q for q in ordered if not _is_diagram_question(q)][:8]
+        diagram_group = [q for q in ordered if _is_diagram_question(q)]
+        normal_group = [q for q in ordered if not _is_diagram_question(q)]
         group = diagram_group + normal_group
         raw_cases: list[dict] = []
         image_path = Path(task["source_folder"]) / name
@@ -503,6 +592,7 @@ def review_math(
             models_to_try = [preferred_model] if preferred_model else []
             if gateway.routing.vision_primary and gateway.routing.vision_primary not in models_to_try:
                 models_to_try.append(gateway.routing.vision_primary)
+            last_cases: list[dict] = []
             for model_name in models_to_try:
                 try:
                     response = gateway.generate_json(
@@ -510,14 +600,49 @@ def review_math(
                         {**context, "questions": payload},
                         image_path=image_path,
                     )
-                    raw_cases.extend(objects(response.get("cases")))
-                    return
+                    cases = objects(response.get("cases"))
+                    last_cases = cases or last_cases
+                    if any(text(case.get("status")) in {"correct", "incorrect", "unanswered"} for case in cases):
+                        raw_cases.extend(cases)
+                        return
                 except (ModelGatewayError, RuntimeError, OSError, TimeoutError):
                     application_logger.warning(
                         "数学原图复核模型失败：%s，模型=%s", name, model_name,
                     )
-            application_logger.warning("数学原图复核未完成，保留待核对：%s", name)
+            if last_cases:
+                raw_cases.extend(last_cases)
+            else:
+                application_logger.warning("数学原图复核未完成，保留待核对：%s", name)
 
+        import tempfile
+        from .evidence import crop_question
+        crop_dir = tempfile.TemporaryDirectory()
+        crop_paths = {}
+        for q in ordered:
+            if q.bbox:
+                target = crop_question(image_path, q.bbox, Path(crop_dir.name), q.ref)
+                if target:
+                    crop_paths[q.ref] = target
+        def review_crop(q):
+            target = crop_paths.get(q.ref)
+            if not target:
+                return False
+            try:
+                response = gateway.generate_json(
+                    gateway.routing.vision_primary,
+                    IMAGE_REVIEW_PROMPT + REVIEW_PROMPT + CHECK_FORMAT,
+                    {**context, "questions": [{**q.model_data(), "bbox_focus": True}]},
+                    image_path=target,
+                )
+                cases = objects(response.get("cases"))
+                if cases:
+                    raw_cases.extend(cases)
+                    return True
+            except (ModelGatewayError, RuntimeError, OSError, TimeoutError):
+                application_logger.warning("数学定位裁剪复核失败：%s", q.ref)
+            return False
+        diagram_group = [q for q in diagram_group if not review_crop(q)]
+        normal_group = [q for q in normal_group if not review_crop(q)]
         if diagram_group:
             payload = [{
                 "ref": q.ref, "source": q.source,
@@ -525,10 +650,12 @@ def review_math(
                         "谁比谁高/长、学生作答和老师批改痕迹。",
             } for q in diagram_group]
             # 图示题用视觉备用模型（Qwen3.5）更稳，读图更准确；失败再回退视觉主力。
-            run_group(diagram_group, payload, gateway.routing.vision_fallback)
+            for start in range(0, len(diagram_group), 4):
+                run_group(diagram_group[start:start + 4], payload[start:start + 4], gateway.routing.vision_fallback)
         for start in range(0, len(normal_group), 4):
             chunk = normal_group[start:start + 4]
             run_group(chunk, [q.model_data() for q in chunk], gateway.routing.vision_primary)
+        crop_dir.cleanup()
         return group, raw_cases
 
     if selected:
@@ -546,12 +673,20 @@ def review_math(
                 for ref, updated in replacements.items():
                     if any(case.status in {"correct", "incorrect", "unanswered"} for case in updated):
                         proposed[ref] = updated
-                    elif not any(case.rule_verified for case in proposed[ref]):
+                    elif not any(
+                        case.rule_verified or case.status in {"correct", "incorrect"}
+                        for case in proposed[ref]
+                    ):
                         proposed[ref] = updated
 
     cases = []
     for question in questions:
         seen = set()
+        if not proposed[question.ref]:
+            proposed[question.ref] = [parse_case({
+                "status": "uncertain", "student_answer": question.student_answer,
+                "uncertainty": "模型未返回该小题，保留原题供人工讲解。",
+            }, question, image_reviewed=False)]
         for case in proposed[question.ref]:
             if case.part in seen:
                 continue
@@ -591,11 +726,15 @@ def question_records(task: dict, questions: list[MathQuestion], cases: list[Math
                 f"数学|{task['grade']}|{topic}".encode()
             ).hexdigest()[:16] if topic else None
             source = "unreviewed"
-            if case and case.rule_verified:
+            if case and case.human_verified:
+                source = "human_review"
+            elif case and case.rule_verified:
                 source = "python_math_rule"
             elif case:
                 source = "model_review_with_python_checks" if case.numeric_checked else "model_review"
             conflict_note = "卷面批改与独立解题不一致，请核对原卷。" if case and case.conflict else ""
+            if case and case.human_verified:
+                safe_status = "incorrect"
             records.append(QuestionResult(
                 question_record_id=f"{task['task_id']}-{question.ref}"
                 + (f"-{case.id.rsplit('-', 1)[1]}" if case else ""),
@@ -605,7 +744,8 @@ def question_records(task: dict, questions: list[MathQuestion], cases: list[Math
                 teacher_correction_raw=case.correction or None if case else None,
                 teacher_correction_status="clear" if case and case.correction else "none",
                 independent_retry_answer=None,
-                correct_answer=case.answer or None if case and case.status in {"correct", "incorrect"} else None,
+                correct_answer=question.human_review.get("answer") if case and case.human_verified else (
+                    case.answer or None if case and case.status in {"correct", "incorrect"} else None),
                 answer_status=safe_status, evidence_status=evidence,
                 knowledge_point_id=f"math-{topic_id}" if topic_id else None,
                 knowledge_point_name=topic or None,
@@ -614,6 +754,9 @@ def question_records(task: dict, questions: list[MathQuestion], cases: list[Math
                 source_image=question.image, image_hash=question.image_hash,
                 verification_source=source, verification_rule_version=MATH_MATERIAL_VERSION,
                 calculation_steps=question.steps,
+                analysis_status=case.audit_status if case else "unavailable",
+                evidence_payload=__import__("src.evidence", fromlist=["question_evidence"]).question_evidence(
+                    question, analysis_status=case.audit_status if case else "unavailable"),
             ))
     return records
 
@@ -668,16 +811,39 @@ def compile_math_material(
     questions: list[MathQuestion], cases: list[MathCase],
     experience_store=None,
 ) -> MaterialData:
+    try:
+        return _compile_math_material(
+            gateway, task, recognized, failures, questions, cases, experience_store,
+        )
+    except (ModelGatewayError, ValueError) as exc:
+        from .premium_builder import manual_only_material
+        for case in cases:
+            case.audit_status = "unavailable"
+        application_logger.warning("数学精讲未能发布，保留原题转人工讲解：%s", exc)
+        return manual_only_material(task, questions, cases)
+
+
+def _compile_math_material(
+    gateway: ModelGateway, task: dict, recognized: list[dict], failures: list[str],
+    questions: list[MathQuestion], cases: list[MathCase],
+    experience_store=None,
+) -> MaterialData:
+    from .premium_builder import build_manual_review, manual_only_material
     confirmed = {case.id: case for case in cases if case.status in {"incorrect", "correct"}}
     if not confirmed:
-        raise ValueError("本次没有足够清晰、已复核的卷面证据，无法生成个性化教材")
+        for case in cases:
+            case.audit_status = "not_selected"
+        return manual_only_material(task, questions, cases)
     grade = task["grade"] or "小学"
     context = {
         "grade": grade, "subject": "数学", "date": task["source_date"],
         "textbook": task["textbook_snapshot"], "reviewed_cases": [case.model_data() for case in confirmed.values()],
     }
     full_set = len(questions) >= 25 and len(confirmed) >= 6
-    wrong = {ref: case for ref, case in confirmed.items() if case.status == "incorrect"}
+    wrong = {ref: case for ref, case in confirmed.items()
+             if case.status == "incorrect" and not case.conflict}
+    if not wrong:
+        return manual_only_material(task, questions, cases)
     minimum_cases = min(len(wrong), 5 if full_set else 2)
     minimum_modules = 3 if full_set and len({case.topic for case in confirmed.values()}) >= 3 else 1
     context["requirements"] = {
@@ -691,6 +857,7 @@ def compile_math_material(
     error = ""
     module_diagnostics = []
     excluded_notes: list[str] = []
+    audited_rejected: set[str] = set()
     task_id = task.get("task_id") or "-"
     for attempt in range(1, 4):
         application_logger.info("数学讲义生成尝试：task_id=%s，第%s/3次", task_id, attempt)
@@ -768,6 +935,7 @@ def compile_math_material(
             bad_error_refs = {ref for ref in order if f"错题{ref}" in rejected}
             other_rejected = {key: reason for key, reason in rejected.items() if not key.startswith("错题")}
             if bad_error_refs:
+                audited_rejected.update(bad_error_refs)
                 # 审校发现的是“复核错题本身的解析不实”，应剔除该错题并待核对，
                 # 而不是让模型反复修改它无法改写的已有案例。
                 for ref in bad_error_refs:
@@ -778,7 +946,10 @@ def compile_math_material(
                     excluded_notes.append(f"{case.source}：{case.uncertainty}")
                 order = [ref for ref in order if ref not in bad_error_refs]
                 if not wrong:
-                    raise ValueError("独立审校后没有可靠的典型错题，无法保证错题精讲正确，请人工复核")
+                    for case in cases:
+                        case.audit_status = ("rejected" if case.question.ref in audited_rejected
+                                             else "not_selected")
+                    return manual_only_material(task, questions, cases)
                 filtered_modules = []
                 for module, refs, examples in accepted_modules:
                     good_refs = [ref for ref in refs if ref not in bad_error_refs]
@@ -974,9 +1145,7 @@ def compile_math_material(
     pending.extend(excluded_notes)
     pending.extend(f"{name}：未取得可用的图片识别结果。" for name in failures)
     chosen = [wrong[ref] for ref in order]
-    for case in wrong.values():
-        if case.conflict and case not in chosen and len(chosen) < 10:
-            chosen.append(case)
+    material_manual = build_manual_review(questions, cases, chosen)
 
     def readable(value: Any) -> str:
         return re.sub(
@@ -1025,6 +1194,7 @@ def compile_math_material(
         ),
         parent_guidance=readable(teaching["parent_guidance"]),
         parent_checklist=[readable(item) for item in lines(teaching["parent_checklist"])],
+        manual_review=material_manual,
     )
     # Upgraded company-model output produces the polished layout; older/simple
     # model responses keep the legacy layout (no extra model calls either way).
@@ -1035,6 +1205,7 @@ def compile_math_material(
         readable=readable,
     )
     if premium:
+        premium["manual_review"] = material_manual
         legacy = premium.pop("_legacy", None)
         if legacy:
             material.overview = legacy["overview_text"]
@@ -1049,6 +1220,11 @@ def compile_math_material(
             material.parent_guidance = legacy["parent_guidance"]
             material.parent_checklist = legacy["parent_checklist"]
         material.premium = premium
+    chosen_ids = {id(c) for c in chosen}
+    for case in cases:
+        case.audit_status = ("passed" if id(case) in chosen_ids else
+                             "rejected" if case.question.ref in audited_rejected else
+                             "not_selected")
     if experience_store is not None:
         added = 0
         for case in chosen:
@@ -1062,6 +1238,7 @@ def compile_math_material(
                     steps=case.steps, check=case.check,
                     question_type=getattr(case.question, "question_type", "") or "",
                     source_task_id=task.get("task_id"),
+                    topic=case.topic or "综合",
                 ))
             except Exception:
                 continue

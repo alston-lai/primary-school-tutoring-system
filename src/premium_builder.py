@@ -31,7 +31,7 @@ ROUTE_BY_SUBJECT = {
 PREFLIGHT = {
     "数学": "本册把“独立可证的数学错误”“方法待复核”“表达不完整”与“批改疑点”分开处理；看不清的批注不硬判，先核验再订正。",
     "语文": "本册只把可由字义、字形、标点规则或文本依据确认的条目列为错题；空白、涂改或批注不清处标为待核对。",
-    "英语": "本册把红笔订正、独立作答和不确定笔迹分开；听力无音频时不推断辨因，不把订正当作独立掌握。",
+    "英语": "本册只整理非听力题；听力部分已跳过，不解析、不记入题目记录。红笔订正与独立作答分开，不把订正当作独立掌握。",
 }
 ERROR_TITLES = {
     "数学": "错题精讲：把卡住的一步讲透",
@@ -134,7 +134,7 @@ def build_coverage(recognized: list[dict], cases: list, modules: list[dict], sub
         links = []
         for case in by_image.get(name, []):
             if case.status == "incorrect" and case.id:
-                display = (error_no_by_case or {}).get(case.id, "本册精讲")
+                display = (error_no_by_case or {}).get(case.id, "待人工讲解")
                 if display not in links:
                     links.append(display)
         link_text = "错题 " + "、".join(links[:3]) if links else ""
@@ -231,6 +231,125 @@ def clean_error_cards(cases: list, meta_by_ref: dict, subject: str) -> list[dict
             "check": case.check or "换一道同类题独立完成，并说出判断依据。",
         })
     return cards
+
+
+def section_numbers(doc_data: dict) -> dict[str, str]:
+    """Assign consecutive section numbers based on the sections actually present."""
+    order = (
+        ("overview", doc_data.get("overview") is not None),
+        ("errors", bool(doc_data.get("errors"))),
+        ("manual_review", bool(doc_data.get("manual_review"))),
+        ("modules", bool(doc_data.get("modules"))),
+        ("practice", bool(doc_data.get("practice"))),
+        ("study", bool(doc_data.get("study"))),
+        ("parent", bool(doc_data.get("parent"))),
+    )
+    result: dict[str, str] = {}
+    number = 0
+    for key, present in order:
+        if present:
+            number += 1
+            result[key] = f"{number:02d}"
+    result["answers"] = "附"
+    return result
+
+
+def build_manual_review(questions: list, cases: list, selected: list) -> list[dict]:
+    """Lossless complement of detailed teaching; never publish rejected reasoning."""
+    selected_keys = {(c.question.ref, c.part) for c in selected}
+    by_ref = defaultdict(list)
+    for case in cases:
+        by_ref[case.question.ref].append(case)
+    items = []
+    seen = set()
+    for question in questions:
+        reviewed = by_ref.get(question.ref, [])
+        approved = getattr(question, "human_review", {}) or {}
+        if approved.get("status") == "correct":
+            continue
+        for case in reviewed or [None]:
+            key = (question.ref, case.part if case else "")
+            if key in selected_keys or key in seen:
+                continue
+            marked_wrong = question.teacher_mark in {"incorrect", "corrected"}
+            unresolved = case is None or case.status in {"uncertain", "unanswered"}
+            wrong = case is not None and case.status == "incorrect"
+            if not (marked_wrong or unresolved or wrong or (case and case.conflict)):
+                continue
+            seen.add(key)
+            # Prefer original recognition over a rejected model rewrite.
+            stem = question.question or (case.stem if case else "")
+            context = getattr(question, "context", "") or ""
+            diagram = getattr(question, "diagram", "") or ""
+            items.append({
+                "no": f"{len(items) + 1:02d}",
+                "source": case.source if case else question.source,
+                "original": stem,
+                "mine": question.student_answer or "卷面作答未辨清，请结合原卷人工核对。",
+                "context": context,
+                "diagram": diagram,
+                "question_ref": question.ref,
+                "source_image": question.image,
+            })
+    return items
+
+
+def attach_manual_source_images(material: MaterialData, task: dict) -> None:
+    """Keep diagrams and handwriting printable; never reintroduce English audio pages."""
+    if not material.manual_review or task.get("subject") == "英语":
+        return
+    import base64
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image, ImageOps
+
+    root = Path(task.get("source_folder") or "").resolve()
+    pictures = []
+    for name in dict.fromkeys(item.get("source_image", "") for item in material.manual_review):
+        path = (root / name).resolve()
+        if not name or path.parent != root or not path.is_file():
+            continue
+        try:
+            with Image.open(path) as original:
+                image = ImageOps.exif_transpose(original).convert("RGB")
+                image.thumbnail((2200, 3000))
+                buffer = BytesIO()
+                image.save(buffer, format="JPEG", quality=90)
+            pictures.append({"name": name, "width_cm": min(17.8, 23 * image.width / image.height),
+                             "data_uri": "data:image/jpeg;base64," +
+                             base64.b64encode(buffer.getvalue()).decode("ascii")})
+        except (OSError, ValueError):
+            continue
+    material.manual_review_sources = pictures
+    if material.premium:
+        material.premium["manual_review_sources"] = pictures
+
+
+def manual_only_material(task: dict, questions: list, cases: list) -> MaterialData:
+    """An unavailable explanation must not prevent printing the original questions."""
+    items = build_manual_review(questions, cases, [])
+    subject = task.get("subject") or ""
+    premium = {
+        "grade": task.get("grade") or "小学", "subject": subject,
+        "date": task.get("source_date") or "",
+        "theme": theme_for(task.get("grade"), subject),
+        "source": "、".join(dict.fromkeys(q.image for q in questions)),
+        "preflight": PREFLIGHT.get(subject, ""),
+        "cover": {"title": "作业人工讲解题单",
+                  "grade_subject": f"{task.get('grade') or ''} · {subject}",
+                  "issue": date_label(task)[1],
+                  "blurb": "本次未取得可发布的精讲，保留题目和卷面答案供人工讲解。"},
+        "overview": {"letter": ["本次仅整理原题和卷面答案，供人工核对与讲解。"]},
+        "manual_review": items,
+    }
+    return MaterialData(
+        title="作业人工讲解题单", student=task.get("student_id") or "",
+        grade=task.get("grade") or "小学", subject=subject,
+        date_name=task.get("source_date") or "",
+        overview="本次未取得可发布的精讲，仅收录题目和卷面答案。",
+        manual_review=items, premium=premium,
+        sources=list(dict.fromkeys(q.image for q in questions)),
+    )
 
 
 def build_pending(cases: list, failures: list[str], extra: list[str] | None = None) -> list[str]:

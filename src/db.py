@@ -410,6 +410,12 @@ class Database:
                 connection.execute("ALTER TABLE task_records ADD COLUMN deleted_at TEXT")
             if "docx_path" not in existing_columns:
                 connection.execute("ALTER TABLE task_records ADD COLUMN docx_path TEXT")
+            question_columns = {row["name"] for row in connection.execute(
+                "PRAGMA table_info(question_records)").fetchall()}
+            if "analysis_status" not in question_columns:
+                connection.execute("ALTER TABLE question_records ADD COLUMN analysis_status TEXT NOT NULL DEFAULT 'unreviewed'")
+            if "evidence_payload" not in question_columns:
+                connection.execute("ALTER TABLE question_records ADD COLUMN evidence_payload TEXT NOT NULL DEFAULT '{}'")
             review_columns = {
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(review_tasks)").fetchall()

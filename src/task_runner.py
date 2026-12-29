@@ -216,6 +216,8 @@ class TaskExecutor:
                         prompt_version=VISION_PROMPT_VERSION, schema_version=VISION_SCHEMA_VERSION,
                     )
                 if cached is not None and (not is_math or cached.get("questions")):
+                    from .question_scope import exclude_english_listening
+                    cached = exclude_english_listening([{"parsed": cached}], task["subject"])[0]["parsed"]
                     application_logger.info(
                         "第%s张图片处理成功（缓存命中）：%s",
                         index,
@@ -233,6 +235,9 @@ class TaskExecutor:
                     )
                     cancellation.check()
                     parsed = response.get("parsed")
+                    if parsed is not None:
+                        from .question_scope import exclude_english_listening
+                        parsed = exclude_english_listening([{"parsed": parsed}], task["subject"])[0]["parsed"]
                     if parsed is None or (is_math and not parsed.get("questions")):
                         application_logger.error(
                             "第%s张图片处理失败：%s，原因=没有可用的识别结果",
@@ -308,13 +313,19 @@ class TaskExecutor:
                     task["subject"], task_id, len(question_results),
                     len(language_material.premium.get("errors", [])) if language_material.premium else 0,
                 )
+            elif task["subject"] == "英语" and recognized:
+                from .premium_builder import manual_only_material
+                question_results = []
+                language_material = manual_only_material(task, [], [])
+                language_material.overview = "听力题已跳过，本次没有可处理的非听力题目。"
+                language_material.premium["overview"]["letter"] = [language_material.overview]
             else:
                 # 无任何题目证据时保留旧版兼容行为（历史任务/删除测试），不调用模型编造内容。
                 question_results = []
             self.runtime.transition(task_id, "verification_completed", "识别结果校验阶段完成")
 
             step = "analysis"
-            if question_results:
+            if question_results and not is_math:
                 with self.lock:
                     cancellation.check()
                     learning_repository.save_questions(
@@ -324,6 +335,7 @@ class TaskExecutor:
                         subject=task["subject"],
                         textbook_snapshot=task["textbook_snapshot"],
                         questions=question_results,
+                        update_existing=True,
                     )
                 application_logger.info(
                     "题目记录保存完成：task_id=%s，题目数=%s",
@@ -340,11 +352,23 @@ class TaskExecutor:
                     self.gateway, task, recognized, failures, questions, cases,
                     experience_store=self.experience_store,
                 )
+                # Compilation can downgrade rejected explanations; persist final statuses.
+                with self.lock:
+                    cancellation.check()
+                    learning_repository.save_questions(
+                        task_id=task_id, student_id=task["student_id"],
+                        grade=task["grade"], subject=task["subject"],
+                        textbook_snapshot=task["textbook_snapshot"],
+                        questions=question_records(task, questions, cases),
+                        update_existing=True,
+                    )
             elif language_material is not None:
                 material = language_material
             else:
                 material = self._build_material(task, recognized, failures)
             cancellation.check()
+            from .premium_builder import attach_manual_source_images
+            attach_manual_source_images(material, task)
             self.runtime.transition(task_id, "material_generated", "辅导材料数据已生成")
 
             step = "pdf"
@@ -379,12 +403,26 @@ class TaskExecutor:
                     pass
             finalized = self.runtime.get_task(task_id)
             if finalized:
+                archive_ok = finalized["archive_status"] == "archive_completed"
+                try:
+                    self.experience_store.record_task_outcome(task_id, "success" if archive_ok else "failed")
+                    if archive_ok:
+                        self.experience_store.publish_task_experiences(task_id)
+                    else:
+                        self.experience_store.quarantine_task(task_id, "任务归档未完成")
+                except Exception as exp_error:
+                    application_logger.warning("经验库收尾失败：task_id=%s，%s", task_id, exp_error)
                 application_logger.info(
                     "任务归档收尾完成：task_id=%s，archive_status=%s",
                     task_id,
                     finalized["archive_status"],
                 )
         except TaskCancelled:
+            try:
+                self.experience_store.record_task_outcome(task_id, "cancelled")
+                self.experience_store.quarantine_task(task_id, "任务已停止")
+            except Exception:
+                pass
             application_logger.info("后台任务已停止：task_id=%s", task_id)
         except Exception as exc:
             if not self.runtime.get_task(task_id):
@@ -394,6 +432,11 @@ class TaskExecutor:
                 task_id,
                 str(exc),
             )
+            try:
+                self.experience_store.record_task_outcome(task_id, "failed")
+                self.experience_store.quarantine_task(task_id, "任务执行失败")
+            except Exception:
+                pass
             try:
                 self.runtime.set_error(task_id, step, "TASK_EXECUTION_FAILED", str(exc))
             except Exception:

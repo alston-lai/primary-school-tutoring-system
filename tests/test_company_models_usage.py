@@ -321,8 +321,8 @@ routing:
 
     def test_stage_timeout_caps_protect_high_volume_stages(self):
         from src.model_gateway import STAGE_TIMEOUT_CAPS
-        self.assertEqual(STAGE_TIMEOUT_CAPS["vision"], 60)
-        self.assertEqual(STAGE_TIMEOUT_CAPS["material"], 60)
+        self.assertEqual(STAGE_TIMEOUT_CAPS["vision"], 90)
+        self.assertEqual(STAGE_TIMEOUT_CAPS["material"], 90)
         self.assertNotIn("audit", STAGE_TIMEOUT_CAPS)
 
 

@@ -2,7 +2,7 @@
 import html
 import re
 
-from .premium_builder import number_steps
+from .premium_builder import number_steps, section_numbers
 
 
 def rich(text):
@@ -48,10 +48,30 @@ def error_card(e):
 </div></article>'''
 
 
+def manual_card(item):
+    source = str(item.get("source") or "")
+    image_name, sep, number = source.partition(" · ")
+    title = number if sep else source
+    tag = f"{image_name}｜待人工核对，仅呈现原题与卷面记录" if sep else "待人工核对，仅呈现原题与卷面记录"
+    parts = []
+    if item.get("context"):
+        parts.append(f'<p><strong class="lab">题目材料</strong>{rich(item["context"])}</p>')
+    parts.append(f'<p><strong class="lab">原题回放</strong>{rich(item["original"])}</p>')
+    if item.get("diagram"):
+        parts.append(f'<p><strong class="lab">图示记录</strong>{rich(item["diagram"])}</p>')
+    parts.append(f'<p class="answer"><strong class="lab">卷面答案</strong>{rich(item["mine"])}</p>')
+    return f'''<article class="error-card manual-card">
+<div class="error-side"><span>人 工 讲 解</span><b>{rich(item["no"])}</b><small>原题·卷面</small></div>
+<div class="error-main"><h3>{rich(title)}</h3><div class="tag">{rich(tag)}</div>
+{''.join(parts)}
+</div></article>'''
+
+
 def render(d, path):
     th = d["theme"]
     c = d["cover"]; o = d["overview"]
     layout = d.get("layout") or {}
+    nums = section_numbers(d)
     css = f'''
 :root{{--primary:#{th["primary"]};--accent:#{th["accent"]};--light:#{th["light"]};--tint:#{th["tint"]};--line:#{th["line"]};--accent-light:#{th["accent_light"]};}}
 *{{box-sizing:border-box}}
@@ -184,7 +204,7 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
     h.append('<div class="profile"><div><small>学习小主人</small><span>________________________</span></div><div><small>完成日期</small><span>2026 年 ____ 月 ____ 日</span></div><div><small>每次学习</small><span>□ 20 分钟　□ 25 分钟　□ 30 分钟</span></div><div><small>我的自评</small><span>☆　☆　☆　☆　☆</span></div></div>')
     h.append('<p class="cover-note">学习约定｜先独立做，再对答案；每道错题隔天重做一次，能讲给自己听才算过关。</p>')
     # overview
-    h.append('<div class="page-start">' + section_header("01", layout.get("overview_title", "本周学习概况与薄弱知识点回顾"), o.get("subtitle", "")))
+    h.append('<div class="page-start">' + section_header(nums.get("overview", "01"), layout.get("overview_title", "本周学习概况与薄弱知识点回顾"), o.get("subtitle", "")))
     h.append(callout("写在开始前", o.get("letter", [])))
     h.append(f'<h2 class="mini">1.1　{rich(layout.get("overview_strengths_title", "先看见这些闪光点"))}</h2><div class="success-grid">' + "".join(f'<div class="success"><h4>✓ {rich(t)}</h4><p>{rich(x)}</p></div>' for t, x in o.get("strengths", [])) + '</div>')
     if o.get("coverage"):
@@ -206,16 +226,27 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
         h.append(f'<h2 class="mini">{rich(o.get("pending_title", "待核对事项"))}</h2>')
         h.append('<ul class="bullets">' + "".join(f"<li>{rich(item)}</li>" for item in o["pending"]) + '</ul>')
     h.append(f'<h2 class="mini">{goals_no}　{rich(layout.get("overview_goals_title", "经过这一次，我要做到"))}</h2><div class="goals">' + "".join(f'<p>□　{rich(x)}</p>' for x in o.get("goals", [])) + '</div>')
-    prompts = o.get("reflection") or layout.get("overview_reflection") or ["这一周，我最有把握的一个方法是：", "下一次遇到同类题，我先检查："]
-    h.append(f'<h2 class="mini">{refl_no}　{rich(layout.get("overview_contract_title", "我的周末学习契约"))}</h2><div class="reflect">' + "".join(f'<div><h4>{rich(x)}</h4><i></i><i></i><i></i></div>' for x in prompts[:2]) + '</div></div>')
+    h.append('</div>')
     # errors
     if d.get("errors"):
-        h.append('<div class="page-start">' + section_header("02", d.get("errors_title", "错题精讲：把卡住的一步讲透"), d.get("errors_intro", "")))
+        h.append('<div class="page-start">' + section_header(nums["errors"], d.get("errors_title", "错题精讲：把卡住的一步讲透"), d.get("errors_intro", "")))
         h.extend(error_card(e) for e in d["errors"])
+        h.append('</div>')
+    if d.get("manual_review"):
+        h.append('<div class="page-start">' + section_header(
+            nums["manual_review"], "人工讲解题目",
+            "以下为未纳入错题精讲的题目，仅保留原题和卷面答案；疑点由人工核对，不视为全部已经判错。",
+        ))
+        h.extend(manual_card(item) for item in d["manual_review"])
+        for image in d.get("manual_review_sources", []):
+            h.append('<div class="page-start"><h2 class="mini">人工讲解原卷参考</h2>'
+                     f'<p>{rich(image["name"])}（保留图形及原始笔迹）</p>'
+                     f'<img alt="原卷参考" style="max-width:100%;max-height:230mm" '
+                     f'src="{html.escape(image["data_uri"], quote=True)}"></div>')
         h.append('</div>')
     # modules
     if d.get("modules"):
-        h.append('<div class="page-start">' + section_header("03", "知识点梳理与针对性例题", d.get("modules_intro", "")))
+        h.append('<div class="page-start">' + section_header(nums["modules"], "知识点梳理与针对性例题", d.get("modules_intro", "")))
         for i, m in enumerate(d["modules"], 1):
             h.append(f'<div class="module-head"><div class="num">{i:02d}</div><div class="txt"><h3>{rich(m["title"])}</h3><p>{rich(m.get("idea",""))}</p></div></div>')
             if m.get("bullets"):
@@ -231,7 +262,7 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
         pr = d["practice"]
         practice_eyebrow = layout.get("practice_eyebrow", "PRINTABLE PRACTICE")
         practice_title = layout.get("practice_title", "分层练习 · 独立闯关")
-        h.append(f'<div class="page-start"><div class="practice-banner"><small>{rich(practice_eyebrow)}&nbsp; / &nbsp;可单独打印</small><h1>04　{rich(practice_title)}</h1><p>' + rich(pr.get("subtitle", "")) + '</p></div>')
+        h.append(f'<div class="page-start"><div class="practice-banner"><small>{rich(practice_eyebrow)}&nbsp; / &nbsp;可单独打印</small><h1>{nums["practice"]}　{rich(practice_title)}</h1><p>' + rich(pr.get("subtitle", "")) + '</p></div>')
         if pr.get("note"):
             h.append(callout("使用说明", pr["note"] if isinstance(pr["note"], list) else [pr["note"]], "tint"))
         for ti, tier in enumerate(pr.get("tiers", [])):
@@ -250,37 +281,39 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
     # study
     if d.get("study"):
         s = d["study"]
-        h.append('<div class="page-start">' + section_header("05", layout.get("study_title", "学习建议与可选教学视频链接"), s.get("subtitle", "")))
+        study_no = nums["study"]
+        h.append('<div class="page-start">' + section_header(study_no, layout.get("study_title", "学习建议与可选教学视频链接"), s.get("subtitle", "")))
         h.append(callout("先定一个小目标", s.get("intro", []), "tint"))
         if s.get("rounds"):
-            h.append(f'<h2 class="mini">5.1　{rich(layout.get("study_rounds_title", "三段复习：把一次订正变成一周记忆"))}</h2>')
+            h.append(f'<h2 class="mini">{int(study_no)}.1　{rich(layout.get("study_rounds_title", "三段复习：把一次订正变成一周记忆"))}</h2>')
             h.append(table(s.get("round_headers", ["轮次", "具体任务", "时长", "完成"]), s["rounds"], [2.0, 10.25, 2.3, 3.25]))
         if s.get("habits"):
-            h.append(f'<h2 class="mini">5.2　{rich(layout.get("study_habits_title", "本周要带走的几个好习惯"))}</h2><ul class="bullets">')
+            h.append(f'<h2 class="mini">{int(study_no)}.2　{rich(layout.get("study_habits_title", "本周要带走的几个好习惯"))}</h2><ul class="bullets">')
             for title, text in s["habits"]:
                 h.append(f'<li><strong>{rich(title)}｜</strong>{rich(text)}</li>')
             h.append('</ul>')
         if s.get("media"):
-            h.append(f'<h2 class="mini">5.3　{rich(layout.get("study_media_title", "关于教学视频与音频资源"))}</h2>' + callout(s.get("media_title", "本次不附外部链接"), s["media"]))
+            h.append(f'<h2 class="mini">{int(study_no)}.3　{rich(layout.get("study_media_title", "关于教学视频与音频资源"))}</h2>' + callout(s.get("media_title", "本次不附外部链接"), s["media"]))
         if s.get("challenge"):
-            h.append(f'<h2 class="mini">5.4　{rich(layout.get("study_challenge_title", "周末微项目（选做）"))}</h2>' + callout(s["challenge"][0], s["challenge"][1:], "tint"))
+            h.append(f'<h2 class="mini">{int(study_no)}.4　{rich(layout.get("study_challenge_title", "周末微项目（选做）"))}</h2>' + callout(s["challenge"][0], s["challenge"][1:], "tint"))
         h.append('</div>')
     # parent
     if d.get("parent"):
         pa = d["parent"]
-        h.append('<div class="page-start">' + section_header("06", layout.get("parent_title", "给家长的使用说明"), pa.get("subtitle", "")))
+        parent_no = nums["parent"]
+        h.append('<div class="page-start">' + section_header(parent_no, layout.get("parent_title", "给家长的使用说明"), pa.get("subtitle", "")))
         h.append(callout("先看使用顺序", pa.get("intro", [])))
         if pa.get("plan"):
-            h.append(f'<h2 class="mini">6.1　{rich(layout.get("parent_plan_title", "这份教材怎么用"))}</h2><div class="success-grid">')
+            h.append(f'<h2 class="mini">{int(parent_no)}.1　{rich(layout.get("parent_plan_title", "这份教材怎么用"))}</h2><div class="success-grid">')
             for title, mins, text in pa["plan"]:
                 h.append(f'<div class="success"><h4>{rich(title)} <span class="small-note">{rich(mins)}</span></h4><p>{rich(text)}</p></div>')
             h.append('</div>')
         if pa.get("check"):
-            h.append(f'<h2 class="mini">6.2　{rich(layout.get("parent_check_title", "检查时看什么"))}</h2><div class="goals">' + "".join(f"<p>□　{rich(x)}</p>" for x in pa["check"]) + '</div>')
+            h.append(f'<h2 class="mini">{int(parent_no)}.2　{rich(layout.get("parent_check_title", "检查时看什么"))}</h2><div class="goals">' + "".join(f"<p>□　{rich(x)}</p>" for x in pa["check"]) + '</div>')
         if pa.get("week"):
-            h.append(f'<h2 class="mini">6.3　{rich(layout.get("parent_week_title", "一周复习节奏"))}</h2>' + table(["时间", "家长陪做的 10 分钟"], pa["week"], [2.7, 15.1]))
+            h.append(f'<h2 class="mini">{int(parent_no)}.3　{rich(layout.get("parent_week_title", "一周复习节奏"))}</h2>' + table(["时间", "家长陪做的 10 分钟"], pa["week"], [2.7, 15.1]))
         if pa.get("quote"):
-            h.append(f'<h2 class="mini">6.4　{rich(layout.get("parent_quote_title", "给家长的一句话"))}</h2>' + callout(pa["quote"][0], pa["quote"][1:], "tint"))
+            h.append(f'<h2 class="mini">{int(parent_no)}.4　{rich(layout.get("parent_quote_title", "给家长的一句话"))}</h2>' + callout(pa["quote"][0], pa["quote"][1:], "tint"))
         h.append('</div>')
     # answers
     if d.get("answers"):

@@ -1,0 +1,99 @@
+{
+  "subject": "英语",
+  "grade": "四年级",
+  "source": "reports/stress_test/四年级英语作业错题人工核查.log",
+  "questions": [
+    {
+      "image_hash": "b8285b387f84d68566a1c00cc51db6f1c3da52ee7e00981c37e7898635335d1c",
+      "required_hashes": ["b8285b387f84d68566a1c00cc51db6f1c3da52ee7e00981c37e7898635335d1c", "65b540d7ec75d4afc65f86612f2d794ff0a64b0ba6448c60e5d69ddd5ce151ef"],
+      "number": "6", "match_phrase": "我来自哈尔滨", "section": "6. 短文翻译", "answer_format": "text",
+      "question": "将短文翻译成英语：我来自哈尔滨。在冬天，那里是有雪又寒冷的。我们能在外面看到许多雪。我喜欢和朋友们去滑冰。我们会一起堆雪人和打雪仗。我们穿上新外套，戴上可爱的围巾和毛线帽。它们使我们感到暖和。",
+      "student_answer": "I'm from Harbin. In winter, it is snow and cold.We can see lots of snow outside. I like go skating with my friend. We can make a snowman andhave a snow ball fight. We wear new coats, put on cute scarfs and beanies. They make us warm.",
+      "answer": "I'm from Harbin. In winter, it is snowy and cold there. We can see lots of snow outside. I like going skating with my friends. We can make a snowman and have a snowball fight together. We wear new coats and put on cute scarves and beanies. They make us feel warm.",
+      "analysis_cautions": "确错包括is snow、like go及漏译；friend单数、scarfs、make us warm并非在所有语境都不合语法，friends/scarves/feel是本次参考译文，不能把可接受变体说成绝对错误。续写在翻译2，不得诊断只写前两句。",
+      "status": "incorrect"
+    },
+    {
+      "image_hash": "65b540d7ec75d4afc65f86612f2d794ff0a64b0ba6448c60e5d69ddd5ce151ef",
+      "number": "8", "match_phrase": "这是我的一天", "section": "8. 短文翻译", "answer_format": "text",
+      "question": "将短文翻译成英语：这是我的一天。早上是晴朗的。我遛狗。然后我和我的同学去公园划船。十二点的时候很热。到吃午餐的时间了。我们分享一些三明治和酸奶。下午，多云。我们去图书馆。傍晚，下雨了。别担心。我随身带了一把伞。",
+      "student_answer": "This is my all day. On morning it is sunny. I walk my dog. I go boating with my friends. Twelve o'clock is very hot. It's time to have lunch. We share some yogurt and sandwich. Afternoon, it's cloudy. We go to the library. Evening, it's rainy. Don't worry. I have an umbrella with me.",
+      "answer": "This is my day. In the morning, it is sunny. I walk my dog. Then I go boating in the park with my classmates. At twelve o'clock, it is very hot. It's time for lunch. We share some sandwiches and yogurt. In the afternoon, it is cloudy. We go to the library. In the evening, it is rainy. Don't worry. I have an umbrella with me.",
+      "status": "incorrect"
+    },
+    {
+      "image_hash": "a058ab0c0c4d940c38032fe1a07d4588e5f54ef4f2c561705ba4ffb103523a9b",
+      "number": "笔试一-3", "match_phrase": "We often go climbing", "section": "笔试一、根据图片或者字母提示填写单词", "answer_format": "cloze",
+      "question": "3. We often go climbing in a____.",
+      "printed_prefix": "a", "student_written_suffix": "sunny", "assembled_word": "autumn",
+      "student_answer": "sunny", "teacher_correction": "utumn",
+      "answer": "utumn", "answer_aliases": ["autumn", "utumn（完整单词autumn）"],
+      "student_edit": "用户核查：s被划掉，旁边订正utumn；不得把订正当作首次作答。",
+      "status": "incorrect"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "六-1", "match_phrase": "Amy: (1)", "section": "六、从方框中选择合适的句子完成对话", "answer_format": "choice",
+      "question": "(Spring comes.) Leo: Look at these sunflowers. Amy: (1) ____ Leo: They don't have flowers now.\nA. The sunflowers are brown. B. They're tall and green. C. They have big yellow flowers. D. We can see them again in spring. E. We can come to see them in summer.",
+      "student_answer": "A", "answer": "B", "status": "incorrect"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "六-2", "match_phrase": "Amy: (2)", "section": "六、从方框中选择合适的句子完成对话", "answer_format": "choice",
+      "question": "(Spring comes.) Leo: They don't have flowers now. Amy: (2) ____\nA. The sunflowers are brown. B. They're tall and green. C. They have big yellow flowers. D. We can see them again in spring. E. We can come to see them in summer.",
+      "student_answer": "E", "answer": "E", "status": "correct"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "六-3", "match_phrase": "Leo: Look! (3)", "section": "六、从方框中选择合适的句子完成对话", "answer_format": "choice",
+      "question": "(Summer comes.) Leo: Look! (3) ____ Amy: Yes. The bees are flying around them.\nA. The sunflowers are brown. B. They're tall and green. C. They have big yellow flowers. D. We can see them again in spring. E. We can come to see them in summer.",
+      "student_answer": "B", "answer": "C", "status": "incorrect"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "六-4", "match_phrase": "They bring us seeds", "section": "六、从方框中选择合适的句子完成对话", "answer_format": "choice",
+      "question": "(Autumn comes.) Leo: (4) ____ They bring us seeds. Amy: Great! But they will die.\nA. The sunflowers are brown. B. They're tall and green. C. They have big yellow flowers. D. We can see them again in spring. E. We can come to see them in summer.",
+      "student_answer": "C", "answer": "A", "status": "incorrect"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "六-5", "match_phrase": "Don't worry. (5)", "section": "六、从方框中选择合适的句子完成对话", "answer_format": "choice",
+      "question": "Amy: Great! But they will die. Leo: Don't worry. (5) ____\nA. The sunflowers are brown. B. They're tall and green. C. They have big yellow flowers. D. We can see them again in spring. E. We can come to see them in summer.",
+      "student_answer": "D", "answer": "D", "status": "correct"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "八A-4", "match_phrase": "On which page can you see", "section": "八、阅读理解 A", "answer_format": "choice",
+      "question": "4. On which page can you see the pictures below（下面的）？图片为水果。\nA. Page 82. B. Page 101. C. Page 90.",
+      "context": "用户核查目录：Fruit Picking Time……83。",
+      "student_answer": "B", "answer": "A", "status": "incorrect",
+      "answer_key_doubt": "用户答案键为A（82页），但核查材料目录写83页。不得以“最接近83”编造正确解析，转人工核对。",
+      "context_ref": "目录图片"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "八B-2", "match_phrase": "Who can play with Bella", "section": "八、阅读理解 B", "answer_format": "choice",
+      "question": "2. Who can play with Bella in spring?\nA. Bees and children. B. Bees and butterflies. C. Butterflies and children.",
+      "context": "The bees and butterflies play with me. Children run around me.",
+      "student_answer": "A", "answer": "B", "status": "incorrect",
+      "analysis_cautions": "本次核查原答A优先于此前对B/C修改链的推断，不得把订正B反写成学生最终原答。"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "八B-4", "match_phrase": "Bella likes winter because", "section": "八、阅读理解 B", "answer_format": "choice",
+      "question": "4. Bella likes winter because she ____.\nA. likes the snow B. has no leaves C. has no pears",
+      "context": "But I am happy because I can play with the clean white snow.",
+      "student_answer": "C", "answer": "A", "status": "incorrect"
+    },
+    {
+      "image_hash": "58257aa93647c565b540277c45c42a52e42de700468f41a5631ccfc23f8d4864",
+      "number": "九", "match_phrase": "米娅", "section": "九、书面表达", "answer_format": "text",
+      "question": "根据所给图片提示，仿照范例，完成米娅（Mia）的季节卡。要求：语句通顺，意思连贯，信息完整，不少于五句话。图片提示：冬天、寒冷、堆雪人、滑冰。题目开头已印：Hi, I am Mia.",
+      "context": "范例：Hi, I am Roy. I like summer best. It is hot. I go swimming. I go fishing too. I have fun in summer.",
+      "student_answer": "I like winter best.\nIt is cold.\nI play in the snow.\nI do skating too.\nI have fun in winter.\nI go skating too.",
+      "answer": "Hi, I am Mia. I like winter best. It is cold. I make a snowman. I go skating too. I have fun in winter.",
+      "analysis_cautions": "Hi, I am Mia.已印在题头，不得诊断为漏写自我介绍；主要问题为滑冰重复和漏写图片提示的堆雪人。范文不是唯一合法表达。",
+      "status": "incorrect"
+    }
+  ]
+}

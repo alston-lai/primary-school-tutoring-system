@@ -14,7 +14,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.enum.style import WD_STYLE_TYPE
 
-from .premium_builder import number_steps
+from .premium_builder import number_steps, section_numbers
 
 
 def rgb(h):
@@ -396,7 +396,8 @@ def render_table(doc, d, headers, rows, widths=None, first_bold=True, font=8.25,
 def render_overview(doc, d):
     th = d["theme"]; o = d["overview"]
     layout = d.get("layout") or {}
-    section_header(doc, d, "01", layout.get("overview_title", "本周学习概况与薄弱知识点回顾"), o.get("subtitle", ""))
+    section_header(doc, d, section_numbers(d).get("overview", "01"),
+                   layout.get("overview_title", "本周学习概况与薄弱知识点回顾"), o.get("subtitle", ""))
     callout(doc, d, "写在开始前", o.get("letter", []), kind="light")
     small_heading(doc, d, f'1.1  {layout.get("overview_strengths_title", "先看见这些闪光点")}', 3, 4)
     cards = o.get("strengths", [])
@@ -455,19 +456,6 @@ def render_overview(doc, d):
         fmt_p(p, after=4, line=1.35)
         r = p.add_run("□  "); set_run_font(r, size=10, color=th["accent"], bold=True)
         add_rich(p, goal, size=8.9, color="35464D")
-    spacer(doc, 5)
-    small_heading(doc, d, f'{refl_no}  {layout.get("overview_contract_title", "我的周末学习契约")}', 4, 4)
-    prompts = o.get("reflection") or layout.get("overview_reflection") or ["这一周，我最有把握的一个方法是：", "下一次遇到同类题，我先检查："]
-    t = new_table(doc, 1, 2, [8.9, 8.9], border="FFFFFF", bsize=16)
-    no_split(t.rows[0])
-    for i, prompt in enumerate(prompts[:2]):
-        ce = t.cell(0, i); cell_bg(ce, th["light"] if i == 0 else th["tint"]); cell_margins(ce, 130, 175, 120, 175)
-        p = ce.paragraphs[0]; fmt_p(p, after=8, line=1.25)
-        r = p.add_run(prompt); set_run_font(r, size=8.5, color=th["primary"], bold=True)
-        for _ in range(3):
-            ln = ce.add_paragraph(); fmt_p(ln, before=3, after=6, line=1.3)
-            p_border(ln, "bottom", th["line"], 5, 1)
-    spacer(doc, 3)
 
 
 def render_error(doc, d, e, idx):
@@ -519,9 +507,68 @@ def render_error(doc, d, e, idx):
     spacer(doc, 7)
 
 
+def render_manual_review(doc, d):
+    th = d["theme"]
+    section_header(doc, d, section_numbers(d)["manual_review"], "人工讲解题目",
+                   "以下为未纳入错题精讲的题目，仅保留原题和卷面答案；疑点由人工核对，不视为全部已经判错。",
+                   page_break=True)
+    for item in d["manual_review"]:
+        source = str(item.get("source") or "")
+        image_name, sep, number = source.partition(" · ")
+        title = number if sep else source
+        tag = (f"{image_name}｜待人工核对，仅呈现原题与卷面记录" if sep
+               else "待人工核对，仅呈现原题与卷面记录")
+        t = new_table(doc, 1, 2, [2.35, 15.45], border="FFFFFF", bsize=20)
+        row = t.rows[0]; no_split(row)
+        lc, rc = row.cells
+        cell_bg(lc, th["primary"]); cell_bg(rc, th["light"])
+        cell_margins(lc, top=185, start=140, bottom=150, end=95)
+        cell_margins(rc, top=170, start=230, bottom=160, end=230)
+        lc.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+        p = lc.paragraphs[0]; fmt_p(p, after=1, line=1)
+        r = p.add_run("人 工 讲 解"); set_run_font(r, size=7.2, color=th["accent_light"], bold=True)
+        p = lc.add_paragraph(); fmt_p(p, after=4, line=1)
+        r = p.add_run(item["no"]); set_run_font(r, size=28, color="FFFFFF", bold=True)
+        p = lc.add_paragraph(); fmt_p(p, after=0, line=1.35)
+        r = p.add_run("原题·卷面"); set_run_font(r, size=7.1, color=th["light"])
+        p = rc.paragraphs[0]; fmt_p(p, after=2, line=1.25)
+        r = p.add_run(title); set_run_font(r, size=12.2, color=th["primary"], bold=True)
+        p = rc.add_paragraph(); fmt_p(p, after=5, line=1.25)
+        r = p.add_run(tag); set_run_font(r, size=8.0, color=th["accent"], bold=True)
+
+        def block(label, value, tone="normal"):
+            p = rc.add_paragraph()
+            fmt_p(p, before=2, after=2 if tone != "answer" else 0, line=1.36, keep_next=False)
+            if tone == "answer":
+                p_bg(p, "FFFFFF")
+                p_border(p, "left", th["accent"], 18, 7)
+                p.paragraph_format.left_indent = Cm(0.18)
+                p.paragraph_format.space_before = Pt(4)
+                p.paragraph_format.space_after = Pt(4)
+            r = p.add_run(label + "  ")
+            set_run_font(r, size=8.25, color=(th["primary"] if tone == "answer" else th["accent"]), bold=True)
+            add_rich(p, value, size=8.95, color="2D3D44")
+
+        if item.get("context"):
+            block("题目材料", item["context"])
+        block("原题回放", item["original"])
+        if item.get("diagram"):
+            block("图示记录", item["diagram"])
+        block("卷面答案", item["mine"], tone="answer")
+        spacer(doc, 7)
+    from base64 import b64decode
+    from io import BytesIO
+    for image in d.get("manual_review_sources", []):
+        doc.add_page_break()
+        doc.add_heading("人工讲解原卷参考", level=2)
+        doc.add_paragraph(image["name"])
+        doc.add_picture(BytesIO(b64decode(image["data_uri"].split(",", 1)[1])),
+                        width=Cm(image.get("width_cm", 17.8)))
+
+
 def render_modules(doc, d):
     th = d["theme"]
-    section_header(doc, d, "03", "知识点梳理与针对性例题", d.get("modules_intro", ""), page_break=True)
+    section_header(doc, d, section_numbers(d)["modules"], "知识点梳理与针对性例题", d.get("modules_intro", ""), page_break=True)
     for i, m in enumerate(d["modules"], 1):
         t = new_table(doc, 1, 2, [1.18, 16.62], border="FFFFFF", bsize=18)
         no_split(t.rows[0])
@@ -574,7 +621,7 @@ def render_practice(doc, d):
     p = ce.paragraphs[0]; fmt_p(p, after=3, line=1)
     r = p.add_run(f'{layout.get("practice_eyebrow", "PRINTABLE PRACTICE")}   /   可单独打印'); set_run_font(r, size=7.6, color=th["accent_light"], bold=True)
     p = ce.add_paragraph(); fmt_p(p, after=3, line=1.05)
-    r = p.add_run(f'04  {layout.get("practice_title", "分层练习 · 独立闯关")}'); set_run_font(r, size=21, color="FFFFFF", bold=True)
+    r = p.add_run(f'{section_numbers(d)["practice"]}  {layout.get("practice_title", "分层练习 · 独立闯关")}'); set_run_font(r, size=21, color="FFFFFF", bold=True)
     p = ce.add_paragraph(); fmt_p(p, after=0, line=1.3)
     r = p.add_run(pr.get("subtitle", "")); set_run_font(r, size=9.2, color=th["light"])
     spacer(doc, 5)
@@ -655,24 +702,25 @@ def render_study(doc, d):
     th = d["theme"]; s = d["study"]
     layout = d.get("layout") or {}
     doc.add_page_break()
-    section_header(doc, d, "05", layout.get("study_title", "学习建议与可选教学视频链接"), s.get("subtitle", ""))
+    study_no = section_numbers(d)["study"]
+    section_header(doc, d, study_no, layout.get("study_title", "学习建议与可选教学视频链接"), s.get("subtitle", ""))
     callout(doc, d, "先定一个小目标", s.get("intro", []), kind="tint")
     if s.get("rounds"):
-        small_heading(doc, d, f'5.1  {layout.get("study_rounds_title", "三段复习：把一次订正变成一周记忆")}', 4, 4)
+        small_heading(doc, d, f'{int(study_no)}.1  {layout.get("study_rounds_title", "三段复习：把一次订正变成一周记忆")}', 4, 4)
         render_table(doc, d, s.get("round_headers", ["轮次", "具体任务", "时长", "完成"]),
                      s["rounds"], widths=[2.0, 10.25, 2.3, 3.25], font=8.45, align_center_cols=(2, 3))
     if s.get("habits"):
-        small_heading(doc, d, f'5.2  {layout.get("study_habits_title", "本周要带走的几个好习惯")}', 5, 4)
+        small_heading(doc, d, f'{int(study_no)}.2  {layout.get("study_habits_title", "本周要带走的几个好习惯")}', 5, 4)
         for title, text in s["habits"]:
             p = doc.add_paragraph(); fmt_p(p, after=4, line=1.4, left=0.3, hanging=0.3)
             r = p.add_run("◆  "); set_run_font(r, size=7.5, color=th["accent"], bold=True)
             r = p.add_run(title + "｜"); set_run_font(r, size=9.1, color=th["primary"], bold=True)
             add_rich(p, text, size=9.0, color="34454C")
     if s.get("media"):
-        small_heading(doc, d, f'5.3  {layout.get("study_media_title", "关于教学视频与音频资源")}', 6, 4)
+        small_heading(doc, d, f'{int(study_no)}.3  {layout.get("study_media_title", "关于教学视频与音频资源")}', 6, 4)
         callout(doc, d, s.get("media_title", "本次不附外部链接"), s["media"], kind="light")
     if s.get("challenge"):
-        small_heading(doc, d, f'5.4  {layout.get("study_challenge_title", "周末微项目（选做）")}', 6, 4)
+        small_heading(doc, d, f'{int(study_no)}.4  {layout.get("study_challenge_title", "周末微项目（选做）")}', 6, 4)
         callout(doc, d, s["challenge"][0], s["challenge"][1:], kind="tint")
 
 
@@ -680,10 +728,11 @@ def render_parent(doc, d):
     th = d["theme"]; pa = d["parent"]
     layout = d.get("layout") or {}
     doc.add_page_break()
-    section_header(doc, d, "06", layout.get("parent_title", "给家长的使用说明"), pa.get("subtitle", ""))
+    parent_no = section_numbers(d)["parent"]
+    section_header(doc, d, parent_no, layout.get("parent_title", "给家长的使用说明"), pa.get("subtitle", ""))
     callout(doc, d, "先看使用顺序", pa.get("intro", []), kind="light")
     if pa.get("plan"):
-        small_heading(doc, d, f'6.1  {layout.get("parent_plan_title", "这份教材怎么用")}', 3, 4)
+        small_heading(doc, d, f'{int(parent_no)}.1  {layout.get("parent_plan_title", "这份教材怎么用")}', 3, 4)
         t = new_table(doc, 1, len(pa["plan"]), [17.8 / len(pa["plan"])] * len(pa["plan"]), border="FFFFFF", bsize=16)
         no_split(t.rows[0])
         for i, (title, mins, text) in enumerate(pa["plan"]):
@@ -696,16 +745,16 @@ def render_parent(doc, d):
             add_rich(p, text, size=8.55, color="405159")
         spacer(doc, 6)
     if pa.get("check"):
-        small_heading(doc, d, f'6.2  {layout.get("parent_check_title", "检查时看什么")}', 4, 4)
+        small_heading(doc, d, f'{int(parent_no)}.2  {layout.get("parent_check_title", "检查时看什么")}', 4, 4)
         for txt in pa["check"]:
             p = doc.add_paragraph(); fmt_p(p, after=4, line=1.4, left=0.45, hanging=0.4)
             r = p.add_run("□  "); set_run_font(r, size=9.5, color=th["accent"], bold=True)
             add_rich(p, txt, size=9.0, color="34454C")
     if pa.get("week"):
-        small_heading(doc, d, f'6.3  {layout.get("parent_week_title", "一周复习节奏")}', 6, 4)
+        small_heading(doc, d, f'{int(parent_no)}.3  {layout.get("parent_week_title", "一周复习节奏")}', 6, 4)
         render_table(doc, d, ["时间", "家长陪做的 10 分钟"], pa["week"], widths=[2.7, 15.1], font=8.65)
     if pa.get("quote"):
-        small_heading(doc, d, f'6.4  {layout.get("parent_quote_title", "给家长的一句话")}', 5, 4)
+        small_heading(doc, d, f'{int(parent_no)}.4  {layout.get("parent_quote_title", "给家长的一句话")}', 5, 4)
         callout(doc, d, pa["quote"][0], pa["quote"][1:], kind="tint")
     # "今晚就能做" tips are kept in the data for future editions; the print layout
     # ends with the one-sentence quote so the parent section stays tight and balanced.
@@ -731,9 +780,11 @@ def render(doc_data, out_path: Path):
     if d.get("overview"):
         render_overview(summary, d)
     if d.get("errors"):
-        section_header(summary, d, "02", d.get("errors_title", "错题精讲：把卡住的一步讲透"), d.get("errors_intro", ""), page_break=True)
+        section_header(summary, d, section_numbers(d)["errors"], d.get("errors_title", "错题精讲：把卡住的一步讲透"), d.get("errors_intro", ""), page_break=True)
         for i, e in enumerate(d["errors"], 1):
             render_error(summary, d, e, i)
+    if d.get("manual_review"):
+        render_manual_review(summary, d)
     if d.get("modules"):
         render_modules(summary, d)
     if d.get("practice"):

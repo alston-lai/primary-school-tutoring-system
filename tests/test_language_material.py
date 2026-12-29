@@ -177,6 +177,7 @@ class LanguageMaterialTest(unittest.TestCase):
             first = FakeLanguageGateway()
             compile_language_pipeline(first, task, recognized_fixture(), [], experience_store=store)
             self.assertEqual(store.stats("语文")["exemplar"], 4)
+            store.publish_task_experiences("task-exp-1")
 
             second = FakeLanguageGateway()
             compile_language_pipeline(second, task, recognized_fixture(), [], experience_store=store)

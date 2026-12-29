@@ -18,17 +18,17 @@ from .recognition_experience import MATH_VISION_RULES, VISION_EXPERIENCE_RULES
 from .task_cancellation import TaskCancellation
 
 
-VISION_PROMPT_VERSION = "vision-v5"
-VISION_SCHEMA_VERSION = "vision-schema-v3"
+VISION_PROMPT_VERSION = "vision-v8"
+VISION_SCHEMA_VERSION = "vision-schema-v4"
 
-# 依据近两天实际调用延迟：DeepSeek 在 vision/review/material/practice/modules 成功调用通常 <50 秒，
-# 90 秒才超时会让一次网络卡顿白等 90 秒；为这些高吞吐阶段加 60 秒上限。audit 仍保留 90 秒（曾成功 85.5 秒）。
+# 压力测试实测复杂试卷单次视觉识别接近 60 秒，60 秒上限会截断正常请求并触发慢速备用模型；
+# 统一放宽到 90 秒（与模型配置一致），避免正常长响应被误杀。
 STAGE_TIMEOUT_CAPS = {
-    "vision": 60,
-    "review": 60,
-    "material": 60,
-    "practice": 60,
-    "modules": 60,
+    "vision": 90,
+    "review": 90,
+    "material": 90,
+    "practice": 90,
+    "modules": 90,
 }
 
 VISION_SCHEMA = {
@@ -43,9 +43,17 @@ VISION_SCHEMA = {
             "question_type": "填空题|选择题|默写|阅读|写话|计算|解决问题|其他",
             "question_text": "题目原文，多小问合并保留公共条件；填空原样保留首字母提示与横线空格",
             "context_text_raw": "该题依赖的阅读短文/对话/目录/图片文字等完整原文，逐字保留关键句；无则null",
+            "question_bbox": "包含题干、选项、图形、学生作答和批改的归一化[x0,y0,x1,y1]；无法定位填null，不猜坐标",
+            "context_ref": "该题依赖的同图材料所在题号；有则明确题号，不写模糊的同上",
+            "answer_trace": [{"stage": "initial|self_edit|teacher_mark|correction", "text": "逐字笔迹", "evidence": "形状和位置"}],
+            "printed_prefix": "仅印刷首字母提示，无则空字符串",
+            "student_written_suffix": "首字母提示横线上的学生手写部分，无则空字符串",
+            "assembled_word": "由印刷前缀和旁注订正组成的完整词，不得替代原答；不确定为空",
+            "diagram_relations": [{"start": "起点对象", "end": "终点对象", "value": 0, "unit": "厘米/米等；end-start=value"}],
+            "diagram_target": {"start": "所求起点", "end": "所求终点"},
             "student_answer_raw": "学生独立作答的最终答案；学生自己划改时只记自改后答案；旁注订正另记；无作答为null",
             "student_edit_raw": "学生自己修改痕迹（如原写B→2条及以上短划线划掉→旁写C）；无则null",
-            "teacher_mark": "correct|incorrect|none|unknown；老师1条长划线/长斜线/长横线划过答案为incorrect（含起笔带小弯折的长划线）；学生2条以上短划线不是老师批改",
+            "teacher_mark": "correct|incorrect|none|unknown；逐题记录老师红笔批改：答案旁的红色短勾/短斜线/小勾为correct；1条长划线/长斜线/长横线划过答案为incorrect（含起笔带小弯折的长划线）；没有老师批改痕迹才填none；学生2条以上短划线不是老师批改",
             "teacher_correction_raw": "原答案旁边无划线的订正答案（老师或学生订正，大概率正确，含蓝笔订正）；无则null；不要与学生原作答混合",
             "marking_evidence": "批改痕迹描述：划线数量、长短、颜色、位置，原答案与旁注订正的关系；无则null",
             "continuation_of_previous": "true|false：本图顶部无印刷题干/题号、直接从手写续写开始且疑似承接上一张照片同一题时为true",
@@ -74,6 +82,10 @@ VISION_PROMPT = (
     "7. 阅读理解、完形、任务型阅读和匹配题必须把短文/对话/目录/选项图片中的文字完整写进context_text_raw，不能只记选项或概述。\n"
     "8. 语文选择题的题干和四个选项必须逐字完整转录，特别不能漏掉使、并、被、把、的、地、得、只有、才、不、没、无、非等单字；"
     "错别字/病句选项中的错字错词也照原样保留，不能替题目改对。\n"
+    "9. 每一题都必须查看并记录老师批改痕迹：答案旁有红色短勾/短斜线/小勾记 teacher_mark=correct，"
+    "有1条红色长划线/长斜线/长横线划过答案或红色叉号记 teacher_mark=incorrect，并在 marking_evidence 写清位置和形态，"
+    "不能整页全部填 none；没有看到老师批改才填 none。题号左侧、右侧空白或照片边缘的红色字母、数字和勾叉也是老师批注，"
+    "必须按题号对应写入 teacher_correction_raw 或 teacher_mark，不能漏掉边缘批注。\n"
     + VISION_EXPERIENCE_RULES
 )
 
@@ -84,10 +96,17 @@ ENGLISH_VISION_PROMPT = (
     + "\n要求：\n"
     "1. 先判断照片朝向、并排两页/左右栏；按阅读顺序保留题号、栏目名、英文句子、选项和学生原始填写。\n"
     "2. 区分学生原始单词/句子、学生自改、老师批改和旁注订正，不得把订正当作学生独立掌握。\n"
-    "3. 拼写、词形变化、固定搭配、句法、大小写和标点按题记录证据；诗歌、对话、完形、阅读、翻译、听写都要保留原题信息。\n"
-    "4. 听力题无音频或原文证据时只记卷面事实，不推断辨音原因，留给后续标记待核对。\n"
+    "3. 拼写、词形变化、固定搭配、句法、大小写和标点按题记录证据；保留非听力的对话、完形、阅读、翻译原题信息。\n"
+    "4. 完全跳过听力、听录音、听写及Listening相关题目：不要解析，不输出到questions，也不记录答案和批改。"
+    "混合页面只提取笔试；纯听力页返回questions=[]。\n"
     "5. 缺页、模糊、涂改、遮挡或证据不足时标记不确定，不猜测；补全题只用图片中可见的文字。\n"
     "6. 阅读理解要把短文原文完整保留到context_text_raw；填空原样保留首字母提示和空白关系，例如 a____ 是首字母提示，in a ____ 才是冠词a加空格。\n"
+    "7. 每一题都必须查看并记录老师批改痕迹：答案旁有红色短勾/短斜线/小勾记 teacher_mark=correct，"
+    "有1条红色长划线/长斜线/长横线划过答案或红色叉号记 teacher_mark=incorrect，并在 marking_evidence 写清位置和形态，"
+    "不能整页全部填 none。题号左侧、右侧空白或照片边缘的红色字母、数字和勾叉也是老师批注，"
+    "必须按题号对应写入 teacher_correction_raw 或 teacher_mark，不能漏掉边缘批注。"
+    "学生手写单词必须按笔迹逐字记录，不能按语法猜测替换成另一个更顺的词；"
+    "旁边无划线的订正写入 teacher_correction_raw，不能替代 student_answer_raw。\n"
     + VISION_EXPERIENCE_RULES
 )
 

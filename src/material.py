@@ -34,3 +34,5 @@ class MaterialData:
     parent_checklist: list[str] = field(default_factory=list)
     # 优化版排版数据；为空时沿用旧版纯文本排版，保证已有测试与历史数据可读。
     premium: dict = field(default_factory=dict)
+    manual_review: list[dict] = field(default_factory=list)
+    manual_review_sources: list[dict] = field(default_factory=list)

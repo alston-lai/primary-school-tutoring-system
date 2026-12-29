@@ -117,6 +117,22 @@ def _render_docx(
                 if value:
                     document.add_paragraph(f"{label}：{value}")
 
+    if material.manual_review:
+        document.add_heading("人工讲解题目", level=1)
+        document.add_paragraph("仅收录原题和卷面答案；疑点由人工核对，不视为全部已经判错。")
+        for item in material.manual_review:
+            document.add_heading(f'{item["no"]}｜{item["source"]}', level=2)
+            for label, key in (("题目材料", "context"), ("原题", "original"),
+                               ("图示记录", "diagram"), ("卷面答案", "mine")):
+                if item.get(key):
+                    document.add_paragraph(f"{label}：{item[key]}")
+        from base64 import b64decode
+        from io import BytesIO
+        for image in material.manual_review_sources:
+            document.add_heading("人工讲解原卷参考", level=2)
+            document.add_paragraph(image["name"])
+            document.add_picture(BytesIO(b64decode(image["data_uri"].split(",", 1)[1])),
+                                 width=Cm(image.get("width_cm", 17.8)))
     if material.pending_review:
         document.add_heading("待核对与空白题", level=2)
         document.add_paragraph("以下问题需要结合原卷或清晰照片确认，不计为确错。")

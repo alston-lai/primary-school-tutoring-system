@@ -285,6 +285,24 @@ class MathMaterialTest(unittest.TestCase):
         self.assertEqual(case["answer"], "22天")
         self.assertEqual(solve_recognized("一本书8页。每天读4～5页，还剩1页。最少读多少天？", "2天"), [])
 
+    def test_conflicting_vision_marks_do_not_force_uncertain(self):
+        question = MathQuestion(
+            "Q001", "应用题.jpg", "hash", 1, "1", "如果树高369厘米，那么小象有多高？",
+            "205-72=133(cm)", "clear", "", [],
+            teacher_mark="incorrect", marking_evidence="算式右侧有红色叉号。",
+        )
+        case = parse_case({
+            "status": "incorrect", "topic": "高度差", "answer": "236厘米",
+            "student_answer": "205-72=133(cm)", "teacher_mark": "correct",
+            "diagnosis": "长颈鹿高369+72=441厘米，小象高441-205=236厘米。",
+            "steps": ["369+72=441", "441-205=236"], "check": "236+205=441",
+        }, question, image_reviewed=True)
+        self.assertEqual(case.mark, "unknown")
+        self.assertEqual(case.status, "incorrect")
+        case.id = "Q001-1"
+        row, = question_records({"task_id": "test", "grade": "三年级"}, [question], [case])
+        self.assertEqual(row.answer_status, "incorrect")
+
     def test_disputed_mark_does_not_count_as_confirmed_error(self):
         question = MathQuestion(
             "Q001", "应用题.jpg", "hash", 1, "1", "最少读多少天？",
