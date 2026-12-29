@@ -62,11 +62,13 @@ def archive_task_source(
         return {"status": "archive_failed", "error": detail}
 
     workspace = Workspace(root)
+    # 归档后的日期目录必须沿用源目录本身的名称，而不是任务里记录的 source_date，
+    # 避免源目录为「1 月 1 日」却归档成「12 月 25 日」。
     destination = workspace.resolve_task_folder(
         student_name=str(task["student_id"]),
         grade=task["grade"] or "未分年级",
         subject=task["subject"] or "未分学科",
-        date_name=task["source_date"] or source.name,
+        date_name=source.name,
         completed=True,
     )
     try:

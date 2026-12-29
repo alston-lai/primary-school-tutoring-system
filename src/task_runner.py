@@ -9,6 +9,7 @@ from .archiving import archive_task_source
 from .config import HOMEWORK_WORKSPACE_ROOT
 from .db import Database
 from .document import generate_pdf
+from .experience_store import ExperienceStore
 from .logging_module import application_logger
 from .material import Exercise, MaterialData
 from .math_material import compile_math_material, question_records, review_math
@@ -33,6 +34,7 @@ class TaskExecutor:
         self.gateway = ModelGateway()
         self.gateway.set_usage_sink(database.record_model_usage)
         self.cache = RecognitionCache(database)
+        self.experience_store = ExperienceStore(database.path)
         self.lock = threading.Lock()
         self.running: dict[str, TaskCancellation] = {}
         self.queue: Queue[str] = Queue()
@@ -281,7 +283,10 @@ class TaskExecutor:
             language_material = None
             if is_math:
                 application_logger.info("数学卷面复核开始：task_id=%s", task_id)
-                questions, cases = review_math(self.gateway, task, recognized)
+                questions, cases = review_math(
+                    self.gateway, task, recognized,
+                    experience_store=self.experience_store,
+                )
                 question_results = question_records(task, questions, cases)
                 application_logger.info(
                     "数学卷面复核完成：task_id=%s，识别题目=%s，复核小题=%s",
@@ -289,13 +294,18 @@ class TaskExecutor:
                 )
             elif any((item.get("parsed") or {}).get("questions") for item in recognized):
                 # 语文/英语与数学共用同一套证据链：复核案例 → 教材 → 独立审校。
-                application_logger.info("语文/英语卷面复核与教材编写开始：task_id=%s", task_id)
+                application_logger.info(
+                    "%s卷面复核与教材编写开始：task_id=%s",
+                    task["subject"],
+                    task_id,
+                )
                 question_results, language_material = compile_language_pipeline(
                     self.gateway, task, recognized, failures,
+                    experience_store=self.experience_store,
                 )
                 application_logger.info(
-                    "语文/英语个性化教材编写完成：task_id=%s，题目记录=%s，题卡=%s",
-                    task_id, len(question_results),
+                    "%s个性化教材编写完成：task_id=%s，题目记录=%s，题卡=%s",
+                    task["subject"], task_id, len(question_results),
                     len(language_material.premium.get("errors", [])) if language_material.premium else 0,
                 )
             else:
@@ -326,7 +336,10 @@ class TaskExecutor:
             step = "material"
             if is_math:
                 application_logger.info("个性化数学讲义编写开始：task_id=%s", task_id)
-                material = compile_math_material(self.gateway, task, recognized, failures, questions, cases)
+                material = compile_math_material(
+                    self.gateway, task, recognized, failures, questions, cases,
+                    experience_store=self.experience_store,
+                )
             elif language_material is not None:
                 material = language_material
             else:

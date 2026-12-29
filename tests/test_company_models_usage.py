@@ -292,6 +292,38 @@ routing:
         self.assertEqual(ModelGateway._infer_stage("编写分层练习"), "practice")
         self.assertEqual(ModelGateway._infer_stage("编写知识点梳理与针对性例题"), "modules")
         self.assertEqual(ModelGateway._infer_stage("给孩子的本周概况和错题"), "material")
+        from src.language_material import IMAGE_REVIEW_PROMPT, LANGUAGE_REVIEW_PROMPT
+        self.assertEqual(ModelGateway._infer_stage(LANGUAGE_REVIEW_PROMPT), "review")
+        self.assertEqual(
+            ModelGateway._infer_stage(IMAGE_REVIEW_PROMPT + LANGUAGE_REVIEW_PROMPT),
+            "review",
+        )
+
+    def test_transient_http_5xx_retries_fast_model_before_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _key_file = paid_fallback_yaml(tmp)
+            gateway = ModelGateway(ModelConfigStore(path))
+            called = []
+            state = {"first": True}
+
+            def fake_post(provider, model, content, timeout=None, *, json_mode=False):
+                called.append(model.model_id)
+                if state["first"]:
+                    state["first"] = False
+                    raise ModelGatewayError("模型请求失败 HTTP 503: temporary gateway error")
+                return {"content": '{"ok": true}', "finish_reason": "stop", "latency_seconds": 0.1,
+                        "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+            gateway._post = fake_post
+            result = gateway.generate_json("deepseek_flash_gpustack", "只返回JSON", {"probe": True})
+            self.assertEqual(result, {"ok": True})
+            self.assertEqual(called, ["deepseek-v4-flash-0731", "deepseek-v4-flash-0731"])
+
+    def test_stage_timeout_caps_protect_high_volume_stages(self):
+        from src.model_gateway import STAGE_TIMEOUT_CAPS
+        self.assertEqual(STAGE_TIMEOUT_CAPS["vision"], 60)
+        self.assertEqual(STAGE_TIMEOUT_CAPS["material"], 60)
+        self.assertNotIn("audit", STAGE_TIMEOUT_CAPS)
 
 
 if __name__ == "__main__":

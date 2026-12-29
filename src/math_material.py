@@ -15,6 +15,9 @@ from .logging_module import application_logger
 from .material import Exercise, MaterialData
 from .math_rules import solve_recognized
 from .model_gateway import ModelGateway, ModelGatewayError
+from .recognition_experience import (
+    MARKING_TRACE_RULES, MATH_VISION_RULES, READING_RULES, REVIEW_COMPLETENESS_RULES,
+)
 from .verifier import answer_contains_checked_result, normalize_answer, verify_math_checks
 
 
@@ -41,22 +44,40 @@ REVIEW_PROMPT = """
 "checks":[{"expression":"(384-6)/18","kind":"exact","result":"21"}],
 "teacher_mark":"correct|incorrect|unknown","teacher_correction":null,"uncertainty":"待核对的原因"}],
 "image_review_refs":["需要看原图的题目编号"]}
-优先返回有教学价值的错答（包括答案对却过程有误、答句和算式冲突、读错单位），也选2至3个
-有代表性的正确做法。每批最多6项。大题有多个小题时拆开，并保留小题号。正确选项、原作答、
-教师批改、教师订正严格分开。算式两侧不等或学生抄成另一数字，要指出具体那一步。
-如果识别未保留题图所需尺寸、笔迹不清、作答与红笔可能混合，列入 image_review_refs，
+必须逐题复核并逐一返回，不能只挑典型而漏题；所有错题都要返回，排版时再挑选。
+大题有多个小题时拆开，并保留小题号；如果输入把口算、圈答案等多小题大题合并成一条，也要按小题拆分复核并逐个判定。
+正确选项、原作答、老师批改、旁注订正严格分开。
+输入中的 observed_teacher_mark、observed_teacher_correction、observed_student_edit、
+observed_marking_evidence 是图片识别看到的卷面痕迹，必须参考，学生自改后的最终答案才是 student_answer。
+看图/高度图/线段图题：必须先依据 diagram/context 写清每个数字或箭头/括号的起点和终点——它是某个物体本身的高度/长度，
+还是两个对象之间的高度差/距离差，以及谁比谁高/谁比谁长。不能把高度差当成物体高度，也不能猜标注属于哪一段；关系式要写完整。
+高度差计算方向：图中较高对象 - 较低对象 = 高度差；已知较低对象和差值求较高对象用加法，已知较高对象和差值求较低对象用减法
+（例如“树高369厘米、长颈鹿头顶比树顶高72厘米”则长颈鹿高=369+72=441厘米；再由“小象头顶比长颈鹿头顶低205厘米”得小象高=441-205=236厘米）。
+线段图先确认每个括号两端对应哪两个地点，再判断未知段等于总长减哪一段或分段相加，不能把重叠/待求关系当成简单三段相加。
+如果文字识别没有写清数字对应哪一段或谁高谁低，先列入 image_review_refs 看原图，不硬算。
+如果学生列式和结果正确但漏写单位或漏写答句、老师明确圈出/箭头标注或判错，应判为 status=incorrect、topic=“作答不完整”的错题并纳入，diagnosis 写清漏了单位/答句，不能因独立答案数字相同就当成无错、uncertain 或批改冲突。
+算式两侧不等或学生抄成另一数字，要指出具体那一步。
+如果识别未保留题图所需尺寸、笔迹不清、作答与批改可能混合，列入 image_review_refs，
 status=uncertain；不能用学生自己算式中的长度当作题图已知。没有明确空白证据不能判未作答。
 非 clear 的条目不可直接判对错。没有批改信息时 teacher_mark=unknown，不从颜色猜是谁写的。
 红勾或红叉仅记录观察到的符号，不评价老师对错。diagnosis 只讲数学错误，
 有疑问的笔迹写入 uncertainty；student_answer 只写确实看清的部分。
-"""
+steps 每项只写思路内容，不要自带①②③或1. 2.编号。
+数学页批改习惯：红色短斜线/长斜线/勾常是老师逐题打勾表示正确；红色叉号×、圈出得数加箭头/问号、或明确划掉才是判错，
+不要把整页对勾斜线当成错题。若独立计算正确而卷面只有红斜线勾，按 correct 记录；只有出现明确叉号/圈箭头/划掉或答案本身错误才判 incorrect。
+审题五步必须执行：① 先看清题目要求求什么/选正确还是不正确的，圈出关键词；② 数清有几个小题，每个小题逐一核对，漏一个小题也要返回；
+③ 找全已知条件，区分总量、每份数、份数、差值，排除无关干扰条件；④ 看图题先读清图上标注对应的起止对象和方向，再列式；
+⑤ 得出答案后回读原题，检查是否回答了所问对象、单位/答句是否齐全，并用逆运算或回代验算。
+""" + MARKING_TRACE_RULES + REVIEW_COMPLETENESS_RULES
 
 IMAGE_REVIEW_PROMPT = """
 面对这张作业原图，只复核 JSON 里的指定编号。逐项看题干、图表尺寸、学生原始笔迹、
-红笔勾叉和订正。保留小题号；红勾红叉只记观察事实，独立算出标准答案。
+批改划线、旁注订正和勾叉。保留小题号；红勾红叉只记观察事实，独立算出标准答案。
+看图/高度图/线段图必须从原图重新读出每个数字、箭头和括号的起点与终点（谁到谁的高度差/距离，谁是本身高度或总长），
+不能照抄输入中可能被误读的标注；口算/圈答案等多小题大题如果输入合并成一条，请按小题拆开返回。
 如果原笔迹与订正无法区分、题图看不清或只有部分答案能辨认，status=uncertain 并说明。
 只有看清作答区确实留白才标 unanswered。校正原先识别时说明具体不一致之处。
-"""
+""" + MARKING_TRACE_RULES + READING_RULES + MATH_VISION_RULES
 
 TEACH_PROMPT = """
 你是特级小学数学老师，要给小学生和家长写可打印的周末补习讲义。只返回 JSON：
@@ -145,6 +166,14 @@ class MathQuestion:
     evidence: str
     uncertainty: str
     steps: list[str]
+    context: str = ""
+    teacher_mark: str = "unknown"
+    teacher_correction: str = ""
+    student_edit: str = ""
+    marking_evidence: str = ""
+    continuation: bool = False
+    question_type: str = ""
+    diagram: str = ""
 
     @property
     def source(self) -> str:
@@ -153,8 +182,16 @@ class MathQuestion:
     def model_data(self) -> dict:
         return {
             "ref": self.ref, "source": self.source, "question": self.question,
+            "context": self.context or None,
+            "diagram": self.diagram or None,
             "student_answer": self.student_answer, "evidence": self.evidence,
             "uncertainty": self.uncertainty, "steps": self.steps,
+            "observed_teacher_mark": self.teacher_mark,
+            "observed_teacher_correction": self.teacher_correction or None,
+            "observed_student_edit": self.student_edit or None,
+            "observed_marking_evidence": self.marking_evidence or None,
+            "continuation_of_previous": self.continuation,
+            "question_type": self.question_type or None,
         }
 
 
@@ -197,24 +234,42 @@ class MathCase:
         }
 
 
+def _flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return text(value).lower() in {"true", "yes", "1", "是"}
+
+
 def collect_questions(recognized: list[dict]) -> list[MathQuestion]:
     questions = []
     for item in recognized:
         for index, raw in enumerate(objects(item["parsed"].get("questions")), 1):
             question = text(raw.get("question_text"))
-            if not question:
+            continuation = _flag(raw.get("continuation_of_previous"))
+            if not question and not continuation:
                 continue
+            if not question:
+                question = "（承接上一张照片的续写）"
             original = raw.get("student_answer_raw")
             if type(original) in (int, float):
                 original = str(original)
             evidence = text(raw.get("evidence_status"))
             number = raw.get("question_id")
+            mark = text(raw.get("teacher_mark"))
             questions.append(MathQuestion(
                 f"Q{len(questions) + 1:03}", item["file"], item["image_hash"], index,
                 str(number) if type(number) is int else text(number) or str(index),
                 question, text(original) or None,
                 evidence if evidence in EVIDENCE_STATES else "unverified",
                 text(raw.get("uncertainty_reason")), lines(raw.get("calculation_steps")),
+                context=text(raw.get("context_text_raw")),
+                teacher_mark=mark if mark in {"correct", "incorrect", "corrected", "none", "unknown"} else "unknown",
+                teacher_correction=text(raw.get("teacher_correction_raw")),
+                student_edit=text(raw.get("student_edit_raw")),
+                marking_evidence=text(raw.get("marking_evidence")),
+                continuation=continuation,
+                question_type=text(raw.get("question_type")),
+                diagram=text(raw.get("diagram_description")),
             ))
     return questions
 
@@ -261,12 +316,84 @@ def parse_case(raw: dict, question: MathQuestion, *, image_reviewed: bool) -> Ma
     )
 
 
+def _expand_grouped_math_questions(questions: list[MathQuestion]) -> list[MathQuestion]:
+    """兜底拆分被识别成一条的口算/圈答案等多小题大题，避免个别错题被整题吞掉。"""
+    expanded: list[MathQuestion] = []
+    for question in questions:
+        stem = question.question or ""
+        answer = question.student_answer or ""
+        segments = [part.strip() for part in re.split(r"[；;]", answer) if part.strip()]
+        expressions = list(re.finditer(
+            r"(\d+(?:\.\d+)?\s*[+\-−×÷]\s*\d+(?:\.\d+)?)\s*=?\s*(（[^）]*）|\([^)]*\))?",
+            stem,
+        ))
+        if len(segments) < 2 or len(expressions) < 2 or len(segments) != len(expressions):
+            expanded.append(question)
+            continue
+        mentions = question.marking_evidence or ""
+        matched_indexes = {
+            index for index, match in enumerate(expressions, 1)
+            if match.group(1).replace(" ", "") in mentions.replace(" ", "")
+            or (index <= len(segments) and segments[index - 1].split("圈")[-1].strip() in mentions)
+        }
+        if not matched_indexes and "×" not in mentions and "叉" not in mentions:
+            matched_indexes = set()
+        for index, (match, segment) in enumerate(zip(expressions, segments), 1):
+            expression = match.group(1)
+            options = match.group(2)
+            new_stem = expression + (options if options else "=")
+            value_match = re.search(rf"{re.escape(expression)}\s*=\s*(.+)$", segment)
+            if value_match:
+                value = value_match.group(1).strip()
+            else:
+                circled = re.search(r"圈\s*([0-9A-Za-z]+)", segment)
+                value = circled.group(1) if circled else segment
+            mark = question.teacher_mark
+            if matched_indexes:
+                mark = "incorrect" if index in matched_indexes else "correct"
+            elif question.teacher_mark in {"incorrect", "corrected"}:
+                mark = "unknown"
+            expanded.append(MathQuestion(
+                f"{question.ref}-{index}", question.image, question.image_hash,
+                question.index, f"{question.number}-{index}", new_stem, value,
+                question.evidence, question.uncertainty, [],
+                context="", teacher_mark=mark,
+                teacher_correction="", student_edit="",
+                marking_evidence=mentions, continuation=False,
+                question_type=question.question_type, diagram="",
+            ))
+    if len(expanded) != len(questions):
+        application_logger.info(
+            "数学多小题大题已拆分：原题=%s条，拆分后=%s条", len(questions), len(expanded),
+        )
+    return expanded
+
+
+def _is_diagram_question(question: MathQuestion) -> bool:
+    text_value = " ".join([question.question or "", question.context or "", question.diagram or ""])
+    return bool(question.diagram) or any(
+        token in text_value for token in ("看图", "线段图", "高度差", "示意图", "图示")
+    )
+
+
 def review_math(
     gateway: ModelGateway, task: dict, recognized: list[dict],
+    experience_store=None,
 ) -> tuple[list[MathQuestion], list[MathCase]]:
-    questions = collect_questions(recognized)
+    questions = _expand_grouped_math_questions(collect_questions(recognized))
     if not questions:
         raise ValueError("没有识别到可用的数学题目，无法生成个性化教材")
+    experience_prompt = ""
+    if experience_store is not None:
+        experience_prompt = experience_store.build_experience_prompt(
+            subject="数学", grade=task.get("grade"),
+            query=" ".join(q.question[:200] for q in questions[:30]),
+        )
+        stats = experience_store.stats("数学")
+        application_logger.info(
+            "数学经验库已加载：规则=%s条，范例=%s条，本次注入=%s字",
+            stats.get("rule", 0), stats.get("exemplar", 0), len(experience_prompt),
+        )
 
     # 默认走快速 review 路由（GPUStack DeepSeek），Qwen3.5 作为备用。
     # 之前优先走 quality_audit（Qwen3.5）时，117题/20批要十余分钟且全程没有日志，
@@ -287,17 +414,21 @@ def review_math(
     progress = {"done": 0}
     progress_lock = threading.Lock()
 
+    review_instructions = REVIEW_PROMPT + CHECK_FORMAT + (
+        "\n" + experience_prompt if experience_prompt else ""
+    )
+
     def review_batch(batch: list[MathQuestion]) -> dict:
         data = {**context, "questions": [question.model_data() for question in batch]}
         try:
-            result = gateway.generate_json(route, REVIEW_PROMPT + CHECK_FORMAT, data)
+            result = gateway.generate_json(route, review_instructions, data)
         except ModelGatewayError as exc:
             application_logger.warning("数学分批复核需重试：%s–%s，%s", batch[0].ref, batch[-1].ref, exc)
             result = {"cases": [], "image_review_refs": []}
             for start in range(0, len(batch), 4):
                 try:
                     part = gateway.generate_json(
-                        route, REVIEW_PROMPT + CHECK_FORMAT + "\n本次只选最典型的三项。",
+                        route, review_instructions + "\n本次只选最典型的三项。",
                         {**context, "questions": data["questions"][start:start + 4]},
                     )
                     result["cases"].extend(objects(part.get("cases")))
@@ -321,6 +452,7 @@ def review_math(
         q.ref for q in questions
         if ("图形" in q.question and "周长和面积" in q.question)
         or (re.search(r"走\d+步.*?\d+秒", q.question) and "表格" in q.question and "保留整数" in q.question)
+        or _is_diagram_question(q)
     ]
     for question in questions:
         if question.evidence != "clear":
@@ -339,6 +471,11 @@ def review_math(
             if ref in batch_refs and not any(case.rule_verified for case in proposed[ref]):
                 proposed[ref].append(parse_case(raw, by_ref[ref], image_reviewed=False))
         image_refs.extend(ref for ref in lines(result.get("image_review_refs")) if ref in batch_refs)
+    # 老师明确判错但还没有程序校验/图示复核的题，也要看原图确认学生作答和批改痕迹。
+    for question in questions:
+        if question.teacher_mark in {"incorrect", "corrected"} and question.ref not in image_refs:
+            if not any(case.rule_verified for case in proposed.get(question.ref, [])):
+                image_refs.append(question.ref)
 
     # Verify an actual image for omitted diagrams or disputed handwriting, starting with
     # pages that can resolve several candidates. Leave the other candidates pending.
@@ -354,17 +491,45 @@ def review_math(
     selected = list(dict.fromkeys(mandatory + sorted(image_groups, key=lambda name: -len(image_groups[name]))))[:4]
 
     def review_image(name: str) -> tuple[list[MathQuestion], list[dict]]:
-        group = image_groups[name][:6]
-        try:
-            response = gateway.generate_json(
-                gateway.routing.vision_primary, IMAGE_REVIEW_PROMPT + REVIEW_PROMPT + CHECK_FORMAT,
-                {**context, "questions": [question.model_data() for question in group]},
-                image_path=Path(task["source_folder"]) / name,
-            )
-            return group, objects(response.get("cases"))
-        except (ModelGatewayError, RuntimeError, OSError, TimeoutError):
+        ordered = image_groups[name]
+        diagram_group = [q for q in ordered if _is_diagram_question(q)][:4]
+        normal_group = [q for q in ordered if not _is_diagram_question(q)][:8]
+        group = diagram_group + normal_group
+        raw_cases: list[dict] = []
+        image_path = Path(task["source_folder"]) / name
+
+        def run_group(run_group: list[MathQuestion], payload: list[dict],
+                      preferred_model: str | None) -> None:
+            models_to_try = [preferred_model] if preferred_model else []
+            if gateway.routing.vision_primary and gateway.routing.vision_primary not in models_to_try:
+                models_to_try.append(gateway.routing.vision_primary)
+            for model_name in models_to_try:
+                try:
+                    response = gateway.generate_json(
+                        model_name, IMAGE_REVIEW_PROMPT + REVIEW_PROMPT + CHECK_FORMAT,
+                        {**context, "questions": payload},
+                        image_path=image_path,
+                    )
+                    raw_cases.extend(objects(response.get("cases")))
+                    return
+                except (ModelGatewayError, RuntimeError, OSError, TimeoutError):
+                    application_logger.warning(
+                        "数学原图复核模型失败：%s，模型=%s", name, model_name,
+                    )
             application_logger.warning("数学原图复核未完成，保留待核对：%s", name)
-            return group, []
+
+        if diagram_group:
+            payload = [{
+                "ref": q.ref, "source": q.source,
+                "note": "输入不提供旧题干和旧图示文字，请从原图定位该题号，逐字读取题干、图中每个数字/箭头/括号的起点和终点、"
+                        "谁比谁高/长、学生作答和老师批改痕迹。",
+            } for q in diagram_group]
+            # 图示题用视觉备用模型（Qwen3.5）更稳，读图更准确；失败再回退视觉主力。
+            run_group(diagram_group, payload, gateway.routing.vision_fallback)
+        for start in range(0, len(normal_group), 4):
+            chunk = normal_group[start:start + 4]
+            run_group(chunk, [q.model_data() for q in chunk], gateway.routing.vision_primary)
+        return group, raw_cases
 
     if selected:
         application_logger.info(
@@ -393,6 +558,16 @@ def review_math(
             seen.add(case.part)
             case.id = f"{question.ref}-{len(seen)}"
             cases.append(case)
+    missing_wrong = [
+        question.number for question in questions
+        if question.teacher_mark in {"incorrect", "corrected"}
+        and not any(case.status == "incorrect" and case.question.ref == question.ref for case in cases)
+    ]
+    if missing_wrong:
+        application_logger.warning(
+            "数学复核完整性检查：老师判错题未形成错题案例，请核对：%s",
+            "、".join(missing_wrong[:10]),
+        )
     return questions, cases
 
 
@@ -491,6 +666,7 @@ def audit_math_content(gateway: ModelGateway, grade: str, items: list[dict]) -> 
 def compile_math_material(
     gateway: ModelGateway, task: dict, recognized: list[dict], failures: list[str],
     questions: list[MathQuestion], cases: list[MathCase],
+    experience_store=None,
 ) -> MaterialData:
     confirmed = {case.id: case for case in cases if case.status in {"incorrect", "correct"}}
     if not confirmed:
@@ -873,4 +1049,25 @@ def compile_math_material(
             material.parent_guidance = legacy["parent_guidance"]
             material.parent_checklist = legacy["parent_checklist"]
         material.premium = premium
+    if experience_store is not None:
+        added = 0
+        for case in chosen:
+            if case.conflict:
+                continue
+            try:
+                added += int(experience_store.record_exemplar(
+                    subject="数学", grade=grade, category=case.topic or "综合",
+                    question=case.stem, student_answer=case.original,
+                    answer=case.answer, diagnosis=case.diagnosis,
+                    steps=case.steps, check=case.check,
+                    question_type=getattr(case.question, "question_type", "") or "",
+                    source_task_id=task.get("task_id"),
+                ))
+            except Exception:
+                continue
+        stats = experience_store.stats("数学")
+        application_logger.info(
+            "数学经验库更新完成：新增范例=%s条，当前规则=%s条、范例=%s条",
+            added, stats.get("rule", 0), stats.get("exemplar", 0),
+        )
     return material

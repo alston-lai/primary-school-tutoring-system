@@ -56,7 +56,6 @@
           <label>学生<select name="student_id"><option value="S001">哥哥</option><option value="S002">妹妹</option></select></label>
           <label>年级<select name="grade"><option>三年级</option><option>四年级</option></select></label>
           <label>学科<select name="subject"><option>数学</option><option>语文</option><option>英语</option></select></label>
-          <label>日期<input name="source_date" value="12 月 25 日"></label>
           <div class="full-width">
             <label for="source-folder">源目录</label>
             <div class="folder-path-row">
@@ -121,6 +120,18 @@
         <header class="panel-heading"><div><h3>所有任务</h3><p>删除任务只会移除历史记录，已生成的教材仍保留在原目录。</p></div></header>
         <div id="task-history-status" class="save-status" role="status"></div>
         <div class="table-wrap"><table><thead><tr><th>任务 ID</th><th>学生</th><th>学科</th><th>状态</th><th>图片</th><th>归档</th><th>操作</th></tr></thead><tbody id="task-history"></tbody></table></div>
+        <div id="task-history-pagination" class="pagination" aria-label="任务历史分页" hidden>
+          <span id="task-history-info" class="pagination-info"></span>
+          <div class="pagination-right">
+            <div id="task-history-pages" class="pagination-controls"></div>
+            <form id="task-history-jump" class="pagination-jump">
+              <label for="task-history-page-input">跳至</label>
+              <input id="task-history-page-input" type="number" min="1" max="100" step="1" inputmode="numeric" placeholder="页码" aria-label="跳转页码">
+              <span>页</span>
+              <button type="submit" class="button button--compact">跳转</button>
+            </form>
+          </div>
+        </div>
       </article>
     </section>
 

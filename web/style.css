@@ -207,6 +207,30 @@ td { border-top: 1px solid #edf0f6; }
 tbody tr:hover { background: #fafbff; }
 .task-id { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
 .empty-row { padding: 22px; color: var(--muted); text-align: center; }
+.pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 14px; }
+.pagination-info { color: var(--muted); font-size: 13px; }
+.pagination-right { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; margin-left: auto; }
+.pagination-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.pagination-jump { display: inline-flex; flex: 0 0 auto; width: auto; align-items: center; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
+.pagination-jump label { display: inline; margin: 0; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.pagination-jump input:not([type="checkbox"]) {
+  width: 52px;
+  height: 32px;
+  padding: 0 4px;
+  background-color: #fff;
+  text-align: center;
+  font-size: 13px;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.pagination-jump input::-webkit-outer-spin-button,
+.pagination-jump input::-webkit-inner-spin-button { margin: 0; -webkit-appearance: none; }
+.pagination-jump span { white-space: nowrap; }
+.pagination-jump .button { min-height: 32px; padding-inline: 9px; }
+.pagination-ellipsis { padding: 0 3px; color: var(--muted); }
+.pagination-page { min-width: 32px; }
+.pagination-page.is-current { border-color: var(--accent); background: var(--accent); color: #fff; }
+.pagination-page.is-current:hover:not(:disabled) { border-color: var(--accent-deep); background: var(--accent-deep); color: #fff; }
 .image-progress, .pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: 40px; padding: 3px 8px; font-size: 12px; font-weight: 650; }
 .image-progress { min-width: 42px; font-variant-numeric: tabular-nums; }
 .image-progress.pending, .pill { color: #526481; background: #eff2f8; }

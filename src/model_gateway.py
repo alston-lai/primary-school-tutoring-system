@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -13,11 +14,22 @@ from typing import Any, Callable
 
 from .logging_module import application_logger
 from .model_config import ModelConfig, ModelConfigStore, ProviderConfig
+from .recognition_experience import MATH_VISION_RULES, VISION_EXPERIENCE_RULES
 from .task_cancellation import TaskCancellation
 
 
-VISION_PROMPT_VERSION = "vision-v2"
-VISION_SCHEMA_VERSION = "vision-schema-v2"
+VISION_PROMPT_VERSION = "vision-v5"
+VISION_SCHEMA_VERSION = "vision-schema-v3"
+
+# 依据近两天实际调用延迟：DeepSeek 在 vision/review/material/practice/modules 成功调用通常 <50 秒，
+# 90 秒才超时会让一次网络卡顿白等 90 秒；为这些高吞吐阶段加 60 秒上限。audit 仍保留 90 秒（曾成功 85.5 秒）。
+STAGE_TIMEOUT_CAPS = {
+    "vision": 60,
+    "review": 60,
+    "material": 60,
+    "practice": 60,
+    "modules": 60,
+}
 
 VISION_SCHEMA = {
     "image_summary": "图片内容概述",
@@ -29,11 +41,15 @@ VISION_SCHEMA = {
             "question_id": "题号或关键式",
             "section_title": "所属大题/栏目名称，如“看拼音写词语”",
             "question_type": "填空题|选择题|默写|阅读|写话|计算|解决问题|其他",
-            "question_text": "题目原文，多小问合并保留公共条件",
-            "student_answer_raw": "学生原始作答，保留错别字和缺漏；无作答为null",
-            "teacher_mark": "correct|incorrect|corrected|none|unknown，仅记录看到的红笔符号",
-            "teacher_correction_raw": "红笔订正内容，无则null；不要与学生原作答混合",
-            "diagram_description": "图表、图示、截图中的文字与数据；无则null",
+            "question_text": "题目原文，多小问合并保留公共条件；填空原样保留首字母提示与横线空格",
+            "context_text_raw": "该题依赖的阅读短文/对话/目录/图片文字等完整原文，逐字保留关键句；无则null",
+            "student_answer_raw": "学生独立作答的最终答案；学生自己划改时只记自改后答案；旁注订正另记；无作答为null",
+            "student_edit_raw": "学生自己修改痕迹（如原写B→2条及以上短划线划掉→旁写C）；无则null",
+            "teacher_mark": "correct|incorrect|none|unknown；老师1条长划线/长斜线/长横线划过答案为incorrect（含起笔带小弯折的长划线）；学生2条以上短划线不是老师批改",
+            "teacher_correction_raw": "原答案旁边无划线的订正答案（老师或学生订正，大概率正确，含蓝笔订正）；无则null；不要与学生原作答混合",
+            "marking_evidence": "批改痕迹描述：划线数量、长短、颜色、位置，原答案与旁注订正的关系；无则null",
+            "continuation_of_previous": "true|false：本图顶部无印刷题干/题号、直接从手写续写开始且疑似承接上一张照片同一题时为true",
+            "diagram_description": "图表、图示、截图中的文字与数据；看图/高度/线段图必须注明每个数字、箭头、括号标注的起点和终点（谁到谁的高度差/距离差，还是某物体本身高度）；无则null",
             "calculation_steps": ["学生卷面可见的关键步骤或依据句"],
             "evidence_status": "clear|partial|blurred|missing_page|covered|contradictory|unverified",
             "uncertainty_reason": "不确定原因或null",
@@ -51,10 +67,14 @@ VISION_PROMPT = (
     + "\n要求：\n"
     "1. 先判断照片朝向、是否并排两页/左右分栏/跨页；按阅读顺序逐题识别，不重复、不漏小题和公共题干。\n"
     "2. 保留题号、栏目名、题目原文、运算符号、单位、图表文字和关键步骤；手写答案原样写进student_answer_raw，不替学生改错。\n"
-    "3. 区分印刷题干、学生铅笔/黑笔作答、红笔批改和红笔订正；teacher_mark只记事实，不推断学生是否掌握。\n"
+    "3. 区分印刷题干、学生原始作答、学生自改、老师批改和旁注订正；teacher_mark只记事实，不推断学生是否掌握。\n"
     "4. 缺页、裁切、模糊、遮挡、涂改或无法辨认时用对应evidence_status并写原因，不猜测，不补全。\n"
     "5. 如果整页是默写、听写、写话或任务型阅读，也要记录任务说明和学生原句，不因没有标准选项而省略。\n"
     "6. page_title写页眉中最具体的单元/课文/练习名称；section_title写大题栏目，便于后续按照片整理知识全景。\n"
+    "7. 阅读理解、完形、任务型阅读和匹配题必须把短文/对话/目录/选项图片中的文字完整写进context_text_raw，不能只记选项或概述。\n"
+    "8. 语文选择题的题干和四个选项必须逐字完整转录，特别不能漏掉使、并、被、把、的、地、得、只有、才、不、没、无、非等单字；"
+    "错别字/病句选项中的错字错词也照原样保留，不能替题目改对。\n"
+    + VISION_EXPERIENCE_RULES
 )
 
 ENGLISH_VISION_PROMPT = (
@@ -63,10 +83,18 @@ ENGLISH_VISION_PROMPT = (
     + json.dumps(VISION_SCHEMA, ensure_ascii=False)
     + "\n要求：\n"
     "1. 先判断照片朝向、并排两页/左右栏；按阅读顺序保留题号、栏目名、英文句子、选项和学生原始填写。\n"
-    "2. 区分学生原始单词/句子、教师红笔批改和独立订正，不得把订正当作学生独立掌握。\n"
+    "2. 区分学生原始单词/句子、学生自改、老师批改和旁注订正，不得把订正当作学生独立掌握。\n"
     "3. 拼写、词形变化、固定搭配、句法、大小写和标点按题记录证据；诗歌、对话、完形、阅读、翻译、听写都要保留原题信息。\n"
     "4. 听力题无音频或原文证据时只记卷面事实，不推断辨音原因，留给后续标记待核对。\n"
     "5. 缺页、模糊、涂改、遮挡或证据不足时标记不确定，不猜测；补全题只用图片中可见的文字。\n"
+    "6. 阅读理解要把短文原文完整保留到context_text_raw；填空原样保留首字母提示和空白关系，例如 a____ 是首字母提示，in a ____ 才是冠词a加空格。\n"
+    + VISION_EXPERIENCE_RULES
+)
+
+MATH_VISION_PROMPT = (
+    VISION_PROMPT
+    + "\n"
+    + MATH_VISION_RULES
 )
 
 
@@ -285,17 +313,53 @@ class ModelGateway:
 
     @staticmethod
     def _infer_stage(instructions: str) -> str:
-        if "审校" in instructions or "独立核对" in instructions:
+        if "教材修订老师" in instructions:
+            return "material"
+        if "审校员" in instructions or "独立审校" in instructions or "审校退回" in instructions:
             return "audit"
         if "分层练习" in instructions or "分层作业" in instructions:
             return "practice"
         if "知识点梳理" in instructions or "知识梳理" in instructions or "方法卡" in instructions:
             return "modules"
+        if (
+            "先独立作答，再逐项比对" in instructions
+            or "复核完整性规则" in instructions
+            or "批改老师" in instructions
+        ):
+            return "review"
         if "学习概况" in instructions or "错题" in instructions or "周末补习" in instructions:
             return "material"
-        if "批改" in instructions or "独立作答" in instructions or "逐项比对" in instructions:
-            return "review"
         return "chat"
+
+    @staticmethod
+    def _is_transient_service_error(exc: Exception) -> bool:
+        return re.search(r"\bHTTP\s+5\d\d\b", str(exc)) is not None
+
+    def _post_with_transient_retry(
+        self,
+        provider: ProviderConfig,
+        model: ModelConfig,
+        content: list[dict[str, Any]],
+        *,
+        json_mode: bool = False,
+    ) -> dict[str, Any]:
+        """HTTP 5xx 通常是网关瞬时错误，先快速重试一次，避免立刻切换到更慢的备用模型。"""
+        for attempt in range(2):
+            try:
+                if json_mode:
+                    return self._post(provider, model, content, json_mode=True)
+                return self._post(provider, model, content)
+            except ModelGatewayError as exc:
+                stage = getattr(self._local, "stage", None) or "chat"
+                if attempt == 0 and self._is_transient_service_error(exc):
+                    application_logger.warning(
+                        "模型临时服务错误，快速重试一次：模型=%s，阶段=%s，原因=%s",
+                        model.name, stage, str(exc)[:120],
+                    )
+                    time.sleep(0.4)
+                    continue
+                raise
+        raise ModelGatewayError("模型请求失败")
 
     def generate_json(
         self,
@@ -347,7 +411,10 @@ class ModelGateway:
                 using_fallback = candidate != model_name
                 self._local.fallback_used = using_fallback
                 try:
-                    result = self._post(provider, model, content, json_mode="structured_output" in model.capabilities)
+                    result = self._post_with_transient_retry(
+                        provider, model, content,
+                        json_mode="structured_output" in model.capabilities,
+                    )
                     parsed = extract_json(result.get("content"))
                     if result.get("finish_reason") == "length":
                         raise ModelGatewayError(f"模型 {candidate} 的结构化输出达到长度上限")
@@ -399,6 +466,11 @@ class ModelGateway:
         stage = getattr(self._local, "stage", None) or "chat"
         fallback_used = bool(getattr(self._local, "fallback_used", False))
         self._before_request(provider, model, stage)
+        effective_timeout = timeout or model.timeout_seconds
+        timeout_cap = STAGE_TIMEOUT_CAPS.get(stage)
+        # 只收紧紧配置为 90 秒的快速主力模型；Qwen 系列配置 300 秒且响应较慢，不压缩。
+        if timeout_cap and effective_timeout > timeout_cap and effective_timeout <= 120:
+            effective_timeout = timeout_cap
         api_key = self.config_store.resolve_api_key(provider)
         body = {
             "model": model.model_id,
@@ -419,14 +491,14 @@ class ModelGateway:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write("Authorization: Bearer " + api_key + "\n")
             command = [
-                "curl", "-sS", "-m", str(timeout or model.timeout_seconds),
+                "curl", "-sS", "-m", str(effective_timeout),
                 "-w", "\n__HTTP_STATUS__%{http_code}",
                 "-H", "@" + header_path, "-H", "Content-Type: application/json",
                 "--data-binary", "@-", provider.base_url.rstrip("/") + "/chat/completions",
             ]
             started = time.monotonic()
             payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            request_timeout = (timeout or model.timeout_seconds) + 15
+            request_timeout = effective_timeout + 15
             try:
                 if self.cancellation is not None:
                     result = self.cancellation.run(command, input=payload, timeout=request_timeout)
@@ -504,7 +576,12 @@ class ModelGateway:
         for candidate in (self.routing.vision_fallback, self.routing.last_resort):
             if candidate and candidate not in candidates:
                 candidates.append(candidate)
-        prompt = ENGLISH_VISION_PROMPT if subject == "英语" else VISION_PROMPT
+        if subject == "英语":
+            prompt = ENGLISH_VISION_PROMPT
+        elif subject == "数学":
+            prompt = MATH_VISION_PROMPT
+        else:
+            prompt = VISION_PROMPT
         content = [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": image_data_url(image_path)}},
@@ -528,7 +605,7 @@ class ModelGateway:
                     continue
                 self._local.fallback_used = index > 0
                 try:
-                    candidate_response = self._post(provider, model, content)
+                    candidate_response = self._post_with_transient_retry(provider, model, content)
                     parsed = extract_json(candidate_response.get("content"))
                     if parsed is None:
                         raise ModelGatewayError(f"模型 {candidate} 未返回合法 JSON 对象")

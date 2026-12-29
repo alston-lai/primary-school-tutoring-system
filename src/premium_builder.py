@@ -172,6 +172,42 @@ def build_cover(task: dict, theme_subject: str, tagline: str, blurb: str, stats:
     }
 
 
+def _strip_step_prefix(step: str) -> str:
+    """去掉模型自带的步骤编号，避免排版后出现“① 1. ...”重复编号。"""
+    text = str(step or "").strip()
+    patterns = (
+        r"^[①②③④⑤⑥⑦⑧⑨⑩]\s*",
+        r"^(?:\(?\d+[\.、\)]|[（(]\d+[）)])\s*",
+        r"^第(?:[一二三四五六七八九十]+|\d+)步\s*[:：、.]?\s*",
+    )
+    changed = True
+    while changed and text:
+        changed = False
+        for pattern in patterns:
+            updated = re.sub(pattern, "", text, count=1)
+            if updated != text:
+                text = updated.strip()
+                changed = True
+    return text
+
+
+def number_steps(steps, original: str = ""):
+    """Render step markers without colliding with circled sentence numbers in the stem."""
+    if not isinstance(steps, (list, tuple)):
+        return steps
+    circled = "①②③④⑤⑥⑦⑧⑨⑩"
+    use_arabic = bool(re.search(r"[①②③④⑤⑥⑦⑧⑨⑩]", original or ""))
+    numbered = []
+    for step in steps:
+        cleaned = _strip_step_prefix(step)
+        if not cleaned:
+            continue
+        index = len(numbered)
+        marker = f"{index + 1}." if use_arabic or index >= len(circled) else circled[index]
+        numbered.append(f"{marker} {cleaned}")
+    return numbered
+
+
 def clean_error_cards(cases: list, meta_by_ref: dict, subject: str) -> list[dict]:
     cards = []
     for index, case in enumerate(cases, 1):

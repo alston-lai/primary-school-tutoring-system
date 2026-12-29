@@ -235,6 +235,44 @@ class MathMaterialTest(unittest.TestCase):
             call.args and "数学分批复核进度" in call.args[0] for call in log_info.call_args_list
         ))
 
+    def test_simple_arithmetic_solver_handles_single_operation_items(self):
+        from src.math_rules import solve_recognized
+        case, = solve_recognized("25+66=", "911")
+        self.assertEqual((case["status"], case["answer"]), ("incorrect", "91"))
+        case, = solve_recognized("490÷5（90 98）", "90")
+        self.assertEqual((case["status"], case["answer"]), ("incorrect", "98"))
+        case, = solve_recognized("524÷2（212 262）", "262")
+        self.assertEqual((case["status"], case["answer"]), ("correct", "262"))
+
+    def test_grouped_math_question_is_split_without_swallowing_wrong_item(self):
+        from src.math_material import MathQuestion, _expand_grouped_math_questions
+        grouped = MathQuestion(
+            "Q001", "数学.jpg", "h", 1, "一", "14×7=____  270÷9=____  25+66=____  3×23=____",
+            "14×7=98；270÷9=30；25+66=911；3×23=69", "clear", "", [],
+            teacher_mark="incorrect",
+            marking_evidence="25+66=911处有红色长斜线划过答案；其余算式旁有红色勾。",
+        )
+        expanded = _expand_grouped_math_questions([grouped])
+        self.assertEqual(len(expanded), 4)
+        target = [item for item in expanded if item.question == "25+66="][0]
+        self.assertEqual(target.student_answer, "911")
+        self.assertEqual(target.teacher_mark, "incorrect")
+        self.assertTrue(all(item.teacher_mark == "correct" for item in expanded if item.question != "25+66="))
+
+    def test_collect_questions_carries_diagram_description(self):
+        from src.math_material import collect_questions
+        question, = collect_questions([{
+            "file": "数学.jpg", "image_hash": "h",
+            "parsed": {"questions": [{
+                "question_id": "五、1",
+                "question_text": "如果树高369厘米，那么小象有多高？",
+                "diagram_description": "树高369厘米；长颈鹿头顶比树顶高72厘米；小象头顶比长颈鹿头顶低205厘米。",
+                "student_answer_raw": "205-72=133", "teacher_mark": "incorrect",
+                "evidence_status": "clear",
+            }]},
+        }])
+        self.assertIn("长颈鹿头顶比树顶高72厘米", question.model_data()["diagram"])
+
     def test_word_problem_rule_checks_feasibility_and_rounding(self):
         case, = solve_recognized(
             "一本书384页。小明每天读14～18页，还剩6页，最少已经看了多少天？",

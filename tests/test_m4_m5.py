@@ -237,7 +237,7 @@ class M4M5Tests(unittest.TestCase):
         )
         self.assertEqual(outside.status_code, 400)
 
-    def test_workspace_prepare_creates_grade_subject_date_directory(self):
+    def test_workspace_prepare_locates_existing_directory_without_creating(self):
         workspace = Path(self.temp.name) / "workspace"
         workspace.mkdir()
         app = create_app(self.db)
@@ -249,17 +249,45 @@ class M4M5Tests(unittest.TestCase):
                 json={"grade": "三年级", "subject": "数学", "date": "12 月 25 日"},
             )
             self.assertEqual(response.status_code, 200)
-            target = Path(response.get_json()["data"]["path"])
-            self.assertEqual(target, workspace.resolve() / "三年级" / "数学" / "12 月 25 日")
-            self.assertTrue(target.is_dir())
-            again = client.post(
+            data = response.get_json()["data"]
+            self.assertEqual(Path(data["path"]), workspace.resolve())
+            self.assertFalse(data["matched"])
+            self.assertEqual(Path(data["requested"]), workspace.resolve() / "三年级" / "数学" / "12 月 25 日")
+            self.assertFalse((workspace / "三年级").exists())
+
+            subject_dir = workspace / "三年级" / "数学"
+            subject_dir.mkdir(parents=True)
+            partial = client.post(
                 "/api/workspace/prepare",
                 json={"grade": "三年级", "subject": "数学", "date": "12 月 25 日"},
             )
-            self.assertEqual(again.status_code, 200)
-            listing = client.get("/api/workspace/list", query_string={"path": str(target)})
+            self.assertEqual(partial.status_code, 200)
+            partial_data = partial.get_json()["data"]
+            self.assertEqual(Path(partial_data["path"]), subject_dir.resolve())
+            self.assertFalse(partial_data["matched"])
+            self.assertFalse((subject_dir / "12 月 25 日").exists())
+
+            full_dir = subject_dir / "12 月 25 日"
+            full_dir.mkdir()
+            exact = client.post(
+                "/api/workspace/prepare",
+                json={"grade": "三年级", "subject": "数学", "date": "12 月 25 日"},
+            )
+            self.assertEqual(exact.status_code, 200)
+            exact_data = exact.get_json()["data"]
+            self.assertEqual(Path(exact_data["path"]), full_dir.resolve())
+            self.assertTrue(exact_data["matched"])
+            no_date = client.post(
+                "/api/workspace/prepare",
+                json={"grade": "三年级", "subject": "数学"},
+            )
+            self.assertEqual(no_date.status_code, 200)
+            no_date_data = no_date.get_json()["data"]
+            self.assertEqual(Path(no_date_data["path"]), subject_dir.resolve())
+            self.assertTrue(no_date_data["matched"])
+            listing = client.get("/api/workspace/list", query_string={"path": exact_data["path"]})
             self.assertEqual(listing.status_code, 200)
-            self.assertEqual(listing.get_json()["data"]["current"], str(target))
+            self.assertEqual(listing.get_json()["data"]["current"], str(full_dir.resolve()))
             invalid = client.post(
                 "/api/workspace/prepare",
                 json={"grade": "../evil", "subject": "数学", "date": "12 月 25 日"},

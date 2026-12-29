@@ -27,7 +27,7 @@ class ApplicationLogger:
         return message
 
     def _write(self, level: str, message: str, *args: object) -> None:
-        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds").replace("T", " ", 1)
         text = self._format_message(message, args)
         entry = {
             "timestamp": timestamp,

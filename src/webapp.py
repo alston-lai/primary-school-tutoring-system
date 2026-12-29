@@ -18,6 +18,8 @@ from .review import ReviewRuntime, utc_timestamp
 from .review_material import generate_review_material, review_type_meta
 from .task_runner import TaskExecutor
 
+MAX_TASK_HISTORY_PAGES = 100
+
 
 def create_app(database: Database | None = None) -> Flask:
     app = Flask(
@@ -529,9 +531,11 @@ def create_app(database: Database | None = None) -> Flask:
     def workspace_prepare():
         body = request.get_json(silent=True) or {}
         parts = []
-        for key, label in (("grade", "年级"), ("subject", "学科"), ("date", "日期")):
+        for key, label, required in (("grade", "年级", True), ("subject", "学科", True), ("date", "日期", False)):
             raw = str(body.get(key) or "").strip()
             if not raw:
+                if not required:
+                    continue
                 return jsonify({
                     "success": False,
                     "data": None,
@@ -564,18 +568,19 @@ def create_app(database: Database | None = None) -> Flask:
                     "message": "只能浏览小学辅导资料目录",
                 },
             }), 400
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            application_logger.error("创建作业目录失败：%s，%s", str(target), str(exc))
-            return jsonify({
-                "success": False,
-                "data": None,
-                "error": {"code": "DIRECTORY_CREATE_FAILED", "message": str(exc)},
-            }), 400
+        existing = target
+        while existing != root and not existing.is_dir():
+            existing = existing.parent
+        if not existing.is_dir():
+            existing = root
         return jsonify({
             "success": True,
-            "data": {"root": str(root), "path": str(target), "created": True},
+            "data": {
+                "root": str(root),
+                "path": str(existing),
+                "requested": str(target),
+                "matched": existing == target,
+            },
             "error": None,
         })
 
@@ -677,15 +682,60 @@ def create_app(database: Database | None = None) -> Flask:
 
     @app.get("/api/tasks")
     def list_tasks():
+        page_arg = request.args.get("page")
+        page_size_arg = request.args.get("page_size")
+        paginated = page_arg is not None or page_size_arg is not None
+        page = 1
+        page_size = 10
+        if paginated:
+            try:
+                page = int(page_arg) if page_arg is not None else 1
+                page_size = int(page_size_arg) if page_size_arg is not None else 10
+            except (TypeError, ValueError):
+                return jsonify({
+                    "success": False,
+                    "data": None,
+                    "error": {"code": "VALIDATION_ERROR", "message": "分页参数必须是整数"},
+                }), 400
+            if page < 1 or page > MAX_TASK_HISTORY_PAGES:
+                return jsonify({
+                    "success": False,
+                    "data": None,
+                    "error": {
+                        "code": "VALIDATION_ERROR",
+                        "message": f"页码必须在 1 到 {MAX_TASK_HISTORY_PAGES} 之间",
+                    },
+                }), 400
+            if page_size < 1 or page_size > 100:
+                return jsonify({
+                    "success": False,
+                    "data": None,
+                    "error": {"code": "VALIDATION_ERROR", "message": "每页数量必须在 1 到 100 之间"},
+                }), 400
+
+        columns = (
+            "task_id, student_id, grade, subject, source_date, "
+            "status, processing_status, archive_status, image_total, "
+            "image_current, created_at, source_folder, processing_config_hash, "
+            "pdf_path, error_step, processing_error, archive_error"
+        )
         connection = database.connect()
         try:
-            rows = connection.execute(
-                "SELECT task_id, student_id, grade, subject, source_date, "
-                "status, processing_status, archive_status, image_total, "
-                "image_current, created_at, source_folder, processing_config_hash, "
-                "pdf_path, error_step, processing_error, archive_error "
-                "FROM task_records WHERE deleted_at IS NULL ORDER BY created_at DESC"
-            ).fetchall()
+            if paginated:
+                total = connection.execute(
+                    "SELECT COUNT(*) FROM task_records WHERE deleted_at IS NULL"
+                ).fetchone()[0]
+                rows = connection.execute(
+                    f"SELECT {columns} FROM task_records "
+                    "WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                    (page_size, (page - 1) * page_size),
+                ).fetchall()
+            else:
+                total = 0
+                rows = connection.execute(
+                    f"SELECT {columns} FROM task_records "
+                    "WHERE deleted_at IS NULL ORDER BY created_at DESC"
+                ).fetchall()
         finally:
             connection.close()
         tasks = []
@@ -696,11 +746,23 @@ def create_app(database: Database | None = None) -> Flask:
             for key in ("source_folder", "processing_config_hash", "pdf_path"):
                 task.pop(key)
             tasks.append(task)
-        return jsonify({
+        payload = {
             "success": True,
             "data": tasks,
             "error": None,
-        })
+        }
+        if paginated:
+            total_pages = min((total + page_size - 1) // page_size, MAX_TASK_HISTORY_PAGES)
+            payload["pagination"] = {
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "total_pages": total_pages,
+                "max_pages": MAX_TASK_HISTORY_PAGES,
+                "has_prev": page > 1,
+                "has_next": page < total_pages,
+            }
+        return jsonify(payload)
 
     @app.get("/api/tasks/<task_id>")
     def get_task(task_id: str):

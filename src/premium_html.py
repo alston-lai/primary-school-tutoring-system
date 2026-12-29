@@ -2,6 +2,8 @@
 import html
 import re
 
+from .premium_builder import number_steps
+
 
 def rich(text):
     s = html.escape(str(text))
@@ -31,8 +33,7 @@ def callout(title, paras, cls=""):
 def error_card(e):
     steps = e.get("steps", "")
     if isinstance(steps, (list, tuple)):
-        marks = "①②③④⑤⑥⑦⑧⑨⑩"
-        steps = "<br>".join(f"{marks[i] if i < len(marks) else str(i + 1) + '.'} {rich(s)}" for i, s in enumerate(steps))
+        steps = "<br>".join(rich(step) for step in number_steps(steps, e.get("original", "")))
     else:
         steps = rich(steps)
     return f'''<article class="error-card">

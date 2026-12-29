@@ -120,12 +120,45 @@ def _scaled_walking_time(stem: str, original: str) -> list[dict]:
     return cases
 
 
+def _simple_arithmetic(stem: str, original: str) -> list[dict]:
+    """单步口算/圈答案：题干只有一个算式时独立计算，不依赖模型复核。"""
+    cleaned = unicodedata.normalize("NFKC", stem).replace("−", "-")
+    expressions = list(dict.fromkeys(re.findall(r"(\d+)\s*([+\-×÷*x/])\s*(\d+)", cleaned)))
+    if len(expressions) != 1:
+        return []
+    left, op, right = expressions[0]
+    op = {"x": "×", "*": "×", "/": "÷"}.get(op, op)
+    expression = f"{left}{op}{right}"
+    value = calculate_expression(expression)
+    if value is None or value != value.to_integral_value():
+        return []
+    correct = str(int(value))
+    observed_numbers = re.findall(r"\d+(?:\.\d+)?", unicodedata.normalize("NFKC", original or ""))
+    if not observed_numbers:
+        return []
+    observed = observed_numbers[-1] if len(observed_numbers) == 1 else observed_numbers[0]
+    matches = normalize_answer(observed) == normalize_answer(correct)
+    inverse = {
+        "+": f"{correct}-{right}={left}",
+        "-": f"{correct}+{right}={left}",
+        "×": f"{correct}÷{left}={right}",
+        "÷": f"{correct}×{right}={left}",
+    }.get(op, f"{left}{op}{right}={correct}")
+    diagnosis = "" if matches else (
+        f"学生写的是{observed}，而{left}{op}{right}={correct}。口算后要用逆运算回乘或回加检验：{inverse}。"
+    )
+    steps = [f"计算{left}{op}{right}，得{correct}。", f"用逆运算复核：{inverse}，确认结果是{correct}。"]
+    check = f"用逆运算验算：{inverse}，并检查数位、进位和退位。"
+    topic = {"+": "两位数加法口算", "-": "两位数减法口算", "×": "两三位数乘法口算", "÷": "两三位数除以一位数口算"}.get(op, "口算")
+    return [_case(stem, observed, "", topic, correct, diagnosis, steps, check, expression, correct)]
+
+
 def solve_recognized(stem: str, student_answer: str | None) -> list[dict]:
     if not student_answer:
         return []
     normalized_stem = unicodedata.normalize("NFKC", stem)
     normalized_answer = unicodedata.normalize("NFKC", student_answer)
-    for solve in (_column_calculations, _minimum_reading_days, _scaled_walking_time):
+    for solve in (_column_calculations, _simple_arithmetic, _minimum_reading_days, _scaled_walking_time):
         result = solve(normalized_stem, normalized_answer)
         if result:
             return result

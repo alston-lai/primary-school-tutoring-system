@@ -6,6 +6,7 @@ from unittest.mock import patch
 from src import premium_html
 from src.db import Database
 from src.document import generate_pdf, is_pdf
+from src.experience_store import ExperienceStore
 from src.language_material import compile_language_pipeline
 from src.model_config import ModelConfigStore
 
@@ -138,6 +139,50 @@ class LanguageMaterialTest(unittest.TestCase):
         _records, material = compile_language_pipeline(gateway, task, recognized_fixture(), [])
         self.assertEqual(len(material.premium["errors"]), 3)
         self.assertTrue(Path(__file__).resolve().parent.parent.joinpath("config/models.yaml").is_file())
+
+    def test_audit_rejection_repairs_error_card_and_reaudits(self):
+        class RepairOne(FakeLanguageGateway):
+            def generate_json(self, model, instructions, data, *, image_path=None):
+                if "修订老师" in instructions:
+                    self.calls.append((model, instructions, image_path, data))
+                    return {
+                        "errors": [{
+                            "id": "错题01", "answer": "修订答案",
+                            "diagnosis": "修订解析：逐项排除错误项并说明理由。",
+                            "steps": ["独立判断", "逐项核对"], "check": "回原文核对",
+                        }],
+                        "examples": [],
+                    }
+                if "审校" in instructions and "rejected" in instructions:
+                    items = data.get("items") or []
+                    if len(items) > 1 and any(str(x.get("id", "")).startswith("错题") for x in items):
+                        return {
+                            "checked": [x["id"] for x in items],
+                            "rejected": [{"id": "错题01", "reason": "解析搭配不成立"}],
+                        }
+                return super().generate_json(model, instructions, data, image_path=image_path)
+
+        gateway = RepairOne()
+        task = {"task_id": "task-test", "subject": "语文", "grade": "四年级", "source_date": "12 月 25 日", "source_folder": "/tmp", "student_id": "S001"}
+        _records, material = compile_language_pipeline(gateway, task, recognized_fixture(), [])
+        self.assertEqual(len(material.premium["errors"]), 4)
+        self.assertIn("修订解析", material.premium["errors"][0]["diagnosis"])
+        self.assertTrue(any("修订老师" in call[1] for call in gateway.calls))
+
+    def test_pipeline_records_and_reuses_experience_exemplars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ExperienceStore(Path(tmp) / "experience.db")
+            task = {"task_id": "task-exp-1", "subject": "语文", "grade": "四年级",
+                    "source_date": "12 月 25 日", "source_folder": "/tmp", "student_id": "S001"}
+            first = FakeLanguageGateway()
+            compile_language_pipeline(first, task, recognized_fixture(), [], experience_store=store)
+            self.assertEqual(store.stats("语文")["exemplar"], 4)
+
+            second = FakeLanguageGateway()
+            compile_language_pipeline(second, task, recognized_fixture(), [], experience_store=store)
+            review_calls = [call for call in second.calls if "先独立作答，再逐项比对" in call[1]]
+            self.assertTrue(review_calls)
+            self.assertIn("历史解析范例", review_calls[0][1])
 
 
 if __name__ == "__main__":

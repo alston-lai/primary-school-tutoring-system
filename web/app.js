@@ -157,6 +157,10 @@ async function loadSettings() {
 }
 
 const deletingTasks = new Set();
+const TASK_PAGE_SIZE = 10;
+const MAX_TASK_PAGES = 100;
+let taskHistoryPage = 1;
+let lastRenderedTaskPage = 0;
 let taskLoadVersion = 0;
 const studentNames = {S001: "哥哥", S002: "妹妹"};
 const taskStatusNames = {
@@ -185,10 +189,62 @@ function pdfFailureMessage(task) {
   }
 }
 
+function renderTaskPagination(pagination) {
+  const container = document.querySelector("#task-history-pagination");
+  const info = document.querySelector("#task-history-info");
+  const controls = document.querySelector("#task-history-pages");
+  const input = document.querySelector("#task-history-page-input");
+  const total = Number(pagination?.total || 0);
+  const totalPages = Math.max(1, Math.min(Number(pagination?.total_pages || 1), MAX_TASK_PAGES));
+  if (!pagination || !total) {
+    container.hidden = true;
+    info.textContent = "";
+    controls.innerHTML = "";
+    lastRenderedTaskPage = 0;
+    return;
+  }
+  const pageSize = Number(pagination.page_size || TASK_PAGE_SIZE);
+  const page = Math.min(Math.max(Number(pagination.page || 1), 1), totalPages);
+  if (lastRenderedTaskPage !== page) {
+    input.value = "";
+    lastRenderedTaskPage = page;
+  }
+  input.max = String(Math.min(totalPages, MAX_TASK_PAGES));
+  const values = new Set([1, totalPages, page, page - 1, page - 2, page + 1, page + 2]);
+  const ordered = Array.from(values).filter(value => value >= 1 && value <= totalPages)
+    .sort((left, right) => left - right);
+  const items = [];
+  let previous = 0;
+  ordered.forEach(value => {
+    if (previous && value - previous > 1) items.push('<span class="pagination-ellipsis">…</span>');
+    items.push(`<button type="button" class="button button--compact pagination-page${value === page ? " is-current" : ""}"
+      data-page="${value}" ${value === page ? 'aria-current="page"' : ""}>${value}</button>`);
+    previous = value;
+  });
+  const capped = total > totalPages * pageSize && totalPages === MAX_TASK_PAGES;
+  info.textContent = `共 ${total} 条记录，第 ${page} / ${totalPages} 页${capped ? "（最多支持 100 页）" : ""}`;
+  controls.innerHTML = `<button type="button" class="button button--compact" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>上一页</button>
+    ${items.join("")}
+    <button type="button" class="button button--compact" data-page="${page + 1}" ${page >= totalPages ? "disabled" : ""}>下一页</button>`;
+  container.hidden = false;
+}
+
 async function loadTasks() {
   const version = ++taskLoadVersion;
-  const result = await api("/api/tasks");
-  if (!result.success || version !== taskLoadVersion) return;
+  const requestedPage = Math.min(Math.max(taskHistoryPage, 1), MAX_TASK_PAGES);
+  const [historyResult, result] = await Promise.all([
+    api(`/api/tasks?page=${requestedPage}&page_size=${TASK_PAGE_SIZE}`),
+    api("/api/tasks"),
+  ]);
+  if (version !== taskLoadVersion) return;
+  const pagination = historyResult?.success ? historyResult.pagination : null;
+  if (pagination && requestedPage > 1 &&
+      (pagination.total_pages === 0 || requestedPage > pagination.total_pages)) {
+    taskHistoryPage = Math.max(1, pagination.total_pages || 1);
+    return loadTasks();
+  }
+  taskHistoryPage = requestedPage;
+  if (!result.success) return;
   const imageCell = task => {
     const total = Number(task.image_total || 0);
     const current = Number(task.image_current || 0);
@@ -212,8 +268,9 @@ async function loadTasks() {
     const {student, subject, status, archive} = taskCells(task);
     return `<tr><td>${student}</td><td>${subject}</td><td>${escapeHtml(task.source_date)}</td><td>${status}</td><td>${imageCell(task)}</td><td>${archive}</td></tr>`;
   }).join("") || '<tr><td colspan="6" class="empty-row">暂无任务，提交作业后会显示在这里。</td></tr>';
+  const historyTasks = historyResult?.success ? (historyResult.data || []) : [];
   document.querySelector("#task-history").innerHTML =
-    result.data.map(task => {
+    historyTasks.map(task => {
       const {student, subject, status, archive} = taskCells(task);
       const active = task.status === "pending" || task.status === "processing";
       const deleting = deletingTasks.has(task.task_id);
@@ -230,6 +287,7 @@ async function loadTasks() {
         <td><div class="task-actions">${retryButton}${archiveButton}<button type="button" class="button button--compact task-delete" data-task-id="${escapeHtml(task.task_id)}"
           data-active="${active}" ${deleting ? "disabled" : ""}>${action}</button></div></td></tr>`;
     }).join("") || '<tr><td colspan="7" class="empty-row">暂无任务记录</td></tr>';
+  renderTaskPagination(pagination);
   document.querySelector("#material-list").innerHTML = result.data.map(task => {
     const {student, subject, status} = taskCells(task);
     const delivery = task.pdf_name
@@ -332,6 +390,42 @@ document.querySelector("#review-list").addEventListener("click", async event => 
   } finally {
     button.disabled = false;
   }
+});
+
+document.querySelector("#task-history-pagination").addEventListener("click", event => {
+  const button = event.target.closest("[data-page]");
+  if (!button || button.disabled) return;
+  const page = Number(button.dataset.page);
+  if (!Number.isInteger(page) || page < 1 || page > MAX_TASK_PAGES || page === taskHistoryPage) return;
+  const status = document.querySelector("#task-history-status");
+  status.className = "save-status";
+  status.textContent = "";
+  taskHistoryPage = page;
+  loadTasks().catch(() => {});
+});
+
+document.querySelector("#task-history-jump").addEventListener("submit", event => {
+  event.preventDefault();
+  const input = document.querySelector("#task-history-page-input");
+  const status = document.querySelector("#task-history-status");
+  const maxPage = Math.min(Number(input.max) || MAX_TASK_PAGES, MAX_TASK_PAGES);
+  const raw = input.value.trim();
+  const page = Number(raw);
+  if (!raw || !Number.isInteger(page) || page < 1 || page > maxPage) {
+    status.className = "save-status error";
+    status.textContent = `请输入 1 到 ${maxPage} 之间的页码。`;
+    input.focus();
+    return;
+  }
+  status.className = "save-status";
+  status.textContent = "";
+  if (page === taskHistoryPage) {
+    input.value = "";
+    return;
+  }
+  taskHistoryPage = page;
+  input.value = "";
+  loadTasks().catch(() => {});
 });
 
 document.querySelector("#task-history").addEventListener("click", async event => {
@@ -462,23 +556,25 @@ document.querySelector("#browse-folder").addEventListener("click", async () => {
   const payload = {
     grade: form.querySelector("[name=grade]").value.trim(),
     subject: form.querySelector("[name=subject]").value.trim(),
-    date: form.querySelector("[name=source_date]").value.trim(),
   };
   const folderStatus = document.querySelector("#folder-status");
   let target = document.querySelector("#source-folder").value;
+  let matched = true;
   try {
     const result = await api("/api/workspace/prepare", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
     });
-    if (!result.success) throw new Error(result.error?.message || "无法创建作业目录");
+    if (!result.success) throw new Error(result.error?.message || "无法定位作业目录");
     target = result.data.path;
+    matched = result.data.matched !== false;
   } catch (error) {
     setStatus(folderStatus, error.message, true);
     return;
   }
   await loadFolderBrowser(target);
+  if (!matched) setStatus(folderStatus, "对应目录不存在，已定位到上级目录。");
 });
 
 document.querySelector("#folder-parent").addEventListener("click", async () => {
@@ -512,10 +608,20 @@ function showPageFromUrl() {
 }
 window.addEventListener("hashchange", showPageFromUrl);
 
+const taskStudentSelect = document.querySelector("#task-form [name=student_id]");
+const taskGradeSelect = document.querySelector("#task-form [name=grade]");
+function syncTaskGrade() {
+  taskGradeSelect.value = taskStudentSelect.value === "S001" ? "四年级" : "三年级";
+}
+taskStudentSelect.addEventListener("change", syncTaskGrade);
+syncTaskGrade();
+
 document.querySelector("#task-form").addEventListener("submit", async event => {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   const body = Object.fromEntries(form.entries());
+  const sourceFolder = String(body.source_folder || "").replace(/\/+$/, "");
+  body.source_date = sourceFolder.slice(sourceFolder.lastIndexOf("/") + 1);
   body.grade_profile_id = body.grade === "三年级" ? "G3" : "G4";
   await saveSetting(event.currentTarget.querySelector('button[type="submit"]'),
     document.querySelector("#submit-result"), "/api/tasks", "POST", body, data =>
@@ -608,14 +714,14 @@ const logOutput = document.querySelector("#log-output");
 const autoRefresh = document.querySelector("#log-auto-refresh");
 
 function formatLogTimestamp(value) {
-  const date = new Date(value);
+  const date = new Date(String(value).replace(" ", "T"));
   if (Number.isNaN(date.getTime())) return value;
   const pad = number => String(number).padStart(2, "0");
   const offset = -date.getTimezoneOffset();
   const sign = offset >= 0 ? "+" : "-";
   const hours = pad(Math.floor(Math.abs(offset) / 60));
   const minutes = pad(Math.abs(offset) % 60);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T` +
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
     `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
     `${sign}${hours}:${minutes}`;
 }

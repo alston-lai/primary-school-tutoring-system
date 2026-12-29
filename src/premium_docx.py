@@ -14,6 +14,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.enum.style import WD_STYLE_TYPE
 
+from .premium_builder import number_steps
+
 
 def rgb(h):
     return RGBColor.from_string(h.replace("#", ""))
@@ -510,7 +512,7 @@ def render_error(doc, d, e, idx):
     block("原题回放", e["original"])
     block("我的卷面", e["mine"])
     block("错因诊断", e["diagnosis"])
-    block("正确思路", e["steps"])
+    block("正确思路", number_steps(e["steps"], e.get("original", "")))
     block("正确答案", e["answer"], tone="answer")
     if e.get("check"):
         block(e.get("check_label", "检验与迁移"), e["check"])
