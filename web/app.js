@@ -255,6 +255,13 @@ async function loadTasks() {
     const tone = complete ? "complete" : "processing";
     return `<span class="image-progress ${tone}">${current}/${total}</span>`;
   };
+  const formatTimestamp = value => {
+    const date = new Date(String(value || "").replace(" ", "T"));
+    if (Number.isNaN(date.getTime())) return String(value || "");
+    const pad = number => String(number).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+      `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  };
   const taskCells = task => {
     const student = escapeHtml(studentNames[task.student_id] || task.student_id);
     const subject = escapeHtml(task.subject);
@@ -283,10 +290,11 @@ async function loadTasks() {
       const retryButton = task.status === "failed"
         ? `<button type="button" class="button button--compact task-retry" data-task-id="${escapeHtml(task.task_id)}">重试</button>`
         : "";
-      return `<tr><td class="task-id">${escapeHtml(task.task_id)}</td><td>${student}</td><td>${subject}</td><td>${status}</td><td>${imageCell(task)}</td><td>${archive}</td>
+      const created = escapeHtml(formatTimestamp(task.created_at));
+      return `<tr><td class="task-created-at">${created}</td><td class="task-id">${escapeHtml(task.task_id)}</td><td>${student}</td><td>${subject}</td><td>${status}</td><td>${imageCell(task)}</td><td>${archive}</td>
         <td><div class="task-actions">${retryButton}${archiveButton}<button type="button" class="button button--compact task-delete" data-task-id="${escapeHtml(task.task_id)}"
           data-active="${active}" ${deleting ? "disabled" : ""}>${action}</button></div></td></tr>`;
-    }).join("") || '<tr><td colspan="7" class="empty-row">暂无任务记录</td></tr>';
+    }).join("") || '<tr><td colspan="8" class="empty-row">暂无任务记录</td></tr>';
   renderTaskPagination(pagination);
   document.querySelector("#material-list").innerHTML = result.data.map(task => {
     const {student, subject, status} = taskCells(task);
