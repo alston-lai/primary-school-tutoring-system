@@ -20,21 +20,24 @@ providers:
     api_key_file: ~/.config/xiaoxue-fudao/deepseek_private.key
     enabled: true
 
-# 默认只使用公司内部模型：Luxsan LLM 三个 + GPUStack 两个；付费 DeepSeek 仅作最后兜底。
-# DPV4-Flash 的图片测试不合格，只开放文本/结构化能力；27B-FP8 可做快速备选但不作默认视觉/批改路由。
+# 默认只使用公司内部模型：Luxsan 2 个（Qwen3.5-397、DPV4-Flash）+ GPUStack 2 个
+# （deepseek-v4-flash-0731、Qwen3.8-27B-FP8），共 4 个公司模型；付费 DeepSeek 仅作最后兜底。
+# DPV4-Flash 只开放文本/结构化能力（不做视觉主力，当前未进入默认 routing，仅保留为可选的纯文本模型）；
+# 27B-FP8 作快速备选，不作默认视觉/批改路由。
+#
+# 网关实际后端（2026-12-30 实测响应体 model 字段得出，与配置名不一定相同）：
+#   Luxbuddy_Qwen3.5-397           -> luxbuddy-qwen38fn-*（3 副本负载均衡）
+#   Luxbuddy_DPV4-Flash            -> deepseek-v41-flash-1017-fp4fp8
+#   deepseek-v4-flash-0731         -> deepseek-v4.1-flash-1017（唯一名称与后端一致的模型）
+#   Qwen3.8-27B-FP8                -> qwen4-35b-a3b-fp8
+# 注：Luxbuddy_Qwen3.8 与 Luxbuddy_Qwen3.5-397 实际是同一个后端，已作为重复条目移除
+# （它此前只被当作文本备用，而备用位由独立后端的 27B-FP8 承担更合适）。
+# fallback 的选择必须按上面的「后端」判断，而不是按配置名判断。
 models:
   qwen35_luxsan:
     provider: luxsan
     model_id: Luxbuddy_Qwen3.5-397
-    capabilities: [chat, vision, structured_output]
-    enabled: true
-    temperature: 0.1
-    max_tokens: null
-    timeout_seconds: 300
-
-  qwen38_luxsan:
-    provider: luxsan
-    model_id: Luxbuddy_Qwen3.8
+    display_name: Luxbuddy Qwen3.5-397（实际后端 luxbuddy-qwen38fn，与 Qwen3.8 同模型）
     capabilities: [chat, vision, structured_output]
     enabled: true
     temperature: 0.1
@@ -44,6 +47,7 @@ models:
   dpv4_luxsan:
     provider: luxsan
     model_id: Luxbuddy_DPV4-Flash
+    display_name: Luxbuddy DPV4-Flash（实际后端 deepseek-v41-flash-1017）
     capabilities: [chat, structured_output]
     enabled: true
     temperature: 0.1
@@ -53,6 +57,7 @@ models:
   deepseek_flash_gpustack:
     provider: gpustack
     model_id: deepseek-v4-flash-0731
+    display_name: Deepseek V4 Flash 0731（实际后端 deepseek-v4.1-flash-1017）
     capabilities: [chat, vision, structured_output]
     enabled: true
     temperature: 0.1
@@ -63,6 +68,7 @@ models:
   qwen27_gpustack:
     provider: gpustack
     model_id: Qwen3.8-27B-FP8
+    display_name: Qwen3.8-27B-FP8（实际后端 qwen4-35b-a3b-fp8）
     capabilities: [chat, vision, structured_output]
     enabled: true
     temperature: 0.1
@@ -81,29 +87,39 @@ models:
     max_tokens: 32768
     timeout_seconds: 300
 
-# 依据 /Users/alston/Documents/默认项目/模型测试档案.md：
+# 依据 /Users/alston/Documents/默认项目/模型测试档案.md 与 2026-12-30 的 11 模型摸底复测：
 # - 视觉/文本主力：GPUStack deepseek-v4-flash-0731（速度最快、token 最省、题目召回最高）
 # - 独立审校：Luxsan Qwen3.5-397（质量第一梯队、状态准确率最高）
-# - 备用：Luxbuddy_Qwen3.8；DPV4 仅文本；27B-FP8 仅备用视觉
+# - 文本/视觉备用：27B-FP8（独立 qwen4-35b 后端，可保证降级后仍与审校模型不同后端）
+# - DPV4 仅文本；Qwen3.8 与 Qwen3.5-397 同后端，已移除
 routing:
   vision_primary: deepseek_flash_gpustack
   vision_fallback: qwen35_luxsan
   review: deepseek_flash_gpustack
   review_fallback: qwen35_luxsan
   material: deepseek_flash_gpustack
-  material_fallback: qwen38_luxsan
+  # 注意：material 阶段会带 image_path 调用，fallback 必须有 vision 能力；
+  # dpv4_luxsan 无 vision，若放这里图片复核降级会直接跳到付费兜底。
+  material_fallback: qwen27_gpustack
   practice: deepseek_flash_gpustack
-  practice_fallback: qwen38_luxsan
+  # 原为 qwen38_luxsan（已移除），它和审校用的 Qwen3.5-397 实际是同一后端（luxbuddy-qwen38fn），
+  # 降级后「生成」与「独立审校」会是同一个模型，独立审校失效。改用独立后端的 27B-FP8。
+  practice_fallback: qwen27_gpustack
+  # audit/review 是快速通道，主模型与生成主模型同为 deepseek_flash_gpustack，
+  # 只有 quality_audit 承担「与生成不同后端」的独立审校。
   audit: deepseek_flash_gpustack
   audit_fallback: qwen35_luxsan
   quality_audit: qwen35_luxsan
-  quality_audit_fallback: deepseek_flash_gpustack
+  # 备用必须是独立后端 qwen27_gpustack：若仍用 deepseek_flash_gpustack（与生成主模型同后端），
+  # Qwen 审校失败降级后会变成同一模型自己审自己。
+  quality_audit_fallback: qwen27_gpustack
   # 只有主模型与公司备用都失败/无法给出合法JSON时，才调用该付费模型。
   last_resort: deepseek_private_high
 
 budgets:
-  # null 表示不限制任务总 Token；仅付费兜底模型保留单次输出上限。
+  # 当前代码仅读取 weekly_task_tokens；null 表示不限制任务总 Token。
   weekly_task_tokens: null
+  # 以下三项为预留字段，当前运行时未读取；单次输出上限以各模型的 max_tokens 为准。
   generation_call_tokens: 8192
   review_call_tokens: 6144
   audit_call_tokens: 4096

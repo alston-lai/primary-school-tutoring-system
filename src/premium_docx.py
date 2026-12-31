@@ -497,6 +497,8 @@ def render_error(doc, d, e, idx):
         else:
             add_rich(p, text, size=8.95, color="2D3D44")
 
+    if e.get("source"):
+        block("照片出处", e["source"])
     block("原题回放", e["original"])
     block("我的卷面", e["mine"])
     block("错因诊断", e["diagnosis"])
@@ -509,15 +511,13 @@ def render_error(doc, d, e, idx):
 
 def render_manual_review(doc, d):
     th = d["theme"]
-    section_header(doc, d, section_numbers(d)["manual_review"], "人工讲解题目",
-                   "以下为未纳入错题精讲的题目，仅保留原题和卷面答案；疑点由人工核对，不视为全部已经判错。",
+    section_header(doc, d, section_numbers(d)["manual_review"], "人工核查题目",
+                   "以下题目是否属于错题仍需人工确认；保留原题、卷面记录、参考答案和解题思路。",
                    page_break=True)
     for item in d["manual_review"]:
         source = str(item.get("source") or "")
-        image_name, sep, number = source.partition(" · ")
-        title = number if sep else source
-        tag = (f"{image_name}｜待人工核对，仅呈现原题与卷面记录" if sep
-               else "待人工核对，仅呈现原题与卷面记录")
+        title = source
+        tag = "题目出处已标注｜需人工确认是否属于错题"
         t = new_table(doc, 1, 2, [2.35, 15.45], border="FFFFFF", bsize=20)
         row = t.rows[0]; no_split(row)
         lc, rc = row.cells
@@ -526,11 +526,11 @@ def render_manual_review(doc, d):
         cell_margins(rc, top=170, start=230, bottom=160, end=230)
         lc.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
         p = lc.paragraphs[0]; fmt_p(p, after=1, line=1)
-        r = p.add_run("人 工 讲 解"); set_run_font(r, size=7.2, color=th["accent_light"], bold=True)
+        r = p.add_run("人 工 核 查"); set_run_font(r, size=7.2, color=th["accent_light"], bold=True)
         p = lc.add_paragraph(); fmt_p(p, after=4, line=1)
         r = p.add_run(item["no"]); set_run_font(r, size=28, color="FFFFFF", bold=True)
         p = lc.add_paragraph(); fmt_p(p, after=0, line=1.35)
-        r = p.add_run("原题·卷面"); set_run_font(r, size=7.1, color=th["light"])
+        r = p.add_run("原题·卷面·答案"); set_run_font(r, size=7.1, color=th["light"])
         p = rc.paragraphs[0]; fmt_p(p, after=2, line=1.25)
         r = p.add_run(title); set_run_font(r, size=12.2, color=th["primary"], bold=True)
         p = rc.add_paragraph(); fmt_p(p, after=5, line=1.25)
@@ -555,12 +555,16 @@ def render_manual_review(doc, d):
         if item.get("diagram"):
             block("图示记录", item["diagram"])
         block("卷面答案", item["mine"], tone="answer")
+        if item.get("steps"):
+            block("正确思路", "\n".join(item["steps"]))
+        if item.get("answer"):
+            block("参考答案", item["answer"], tone="answer")
         spacer(doc, 7)
     from base64 import b64decode
     from io import BytesIO
     for image in d.get("manual_review_sources", []):
         doc.add_page_break()
-        doc.add_heading("人工讲解原卷参考", level=2)
+        doc.add_heading("人工核查原卷参考", level=2)
         doc.add_paragraph(image["name"])
         doc.add_picture(BytesIO(b64decode(image["data_uri"].split(",", 1)[1])),
                         width=Cm(image.get("width_cm", 17.8)))
@@ -584,6 +588,10 @@ def render_modules(doc, d):
         if m.get("idea"):
             p = rc.add_paragraph(); fmt_p(p, after=0, line=1.32)
             add_rich(p, m["idea"], size=8.6, color="42545C")
+        if m.get("error_refs"):
+            p = rc.add_paragraph(); fmt_p(p, after=0, line=1.2)
+            r = p.add_run("覆盖错题精讲：" + "、".join(m["error_refs"]))
+            set_run_font(r, size=8, color=th["accent"], bold=True)
         spacer(doc, 4)
         for b in m.get("bullets", []):
             p = doc.add_paragraph(); fmt_p(p, after=3.5, line=1.4, left=0.38, hanging=0.32)

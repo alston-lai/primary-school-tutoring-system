@@ -11,7 +11,10 @@ from src import premium_docx, premium_html
 from src.experience_store import ExperienceStore
 from src.human_math_review import REVIEW_PATH, approved_questions
 from src.language_material import compile_language_pipeline, question_records
-from src.math_material import MathQuestion, review_math
+from src.math_material import (
+    MathQuestion, compile_math_material, ensure_review_refs_covered,
+    required_teaching_modules, review_math,
+)
 from src.premium_builder import (
     attach_manual_source_images, build_manual_review, manual_only_material, section_numbers,
 )
@@ -30,6 +33,43 @@ def case(q, status, part=""):
 
 
 class ManualMaterialTest(unittest.TestCase):
+    def test_authoritative_math_doc_never_silently_downgrades_by_grade(self):
+        for grade in ("一年级", "二年级", "三年级", "四年级", "五年级", "六年级"):
+            task = {"subject": "数学", "grade": grade,
+                    "_manual_review_document": {"source": "人工核查.log"}}
+            with self.subTest(grade=grade), patch(
+                "src.math_material._compile_math_material",
+                side_effect=ValueError("模拟教材编写校验失败"),
+            ):
+                with self.assertRaisesRegex(ValueError, "模拟教材编写校验失败"):
+                    compile_math_material(None, task, [], [], [], [])
+
+    def test_authoritative_review_refs_are_added_to_accepted_modules(self):
+        required = [f"Q{i:03d}" for i in range(1, 15)]
+        cases = {
+            ref: SimpleNamespace(topic="面积与周长" if i % 2 else "除法试商")
+            for i, ref in enumerate(required)
+        }
+        modules = [
+            ({"title": "面积与周长", "rules": ["规则一"]}, [required[0]], []),
+            ({"title": "除法试商", "rules": ["规则二"]}, [required[1]], []),
+        ]
+
+        ensure_review_refs_covered(modules, required, cases)
+
+        self.assertEqual({ref for _, refs, _ in modules for ref in refs}, set(required))
+
+    def test_authoritative_fourteen_errors_require_multiple_knowledge_modules(self):
+        self.assertEqual(required_teaching_modules(
+            14, 14, authoritative_review=True, full_set=False,
+        ), 5)
+        self.assertEqual(required_teaching_modules(
+            2, 2, authoritative_review=True, full_set=False,
+        ), 1)
+        self.assertEqual(required_teaching_modules(
+            14, 14, authoritative_review=False, full_set=False,
+        ), 5)
+
     def test_complement_has_all_unselected_wrong_and_uncertain_without_reasoning(self):
         questions = [question(str(i)) for i in range(5)]
         cases = [case(questions[0], "incorrect"), case(questions[1], "incorrect"),
@@ -103,7 +143,7 @@ class ManualMaterialTest(unittest.TestCase):
                 return parts
             text = "\n".join(collect(Document(docx_path)))
         for output in (body, text):
-            self.assertIn("人工讲解题目", output)
+            self.assertIn("人工核查题目", output)
             self.assertNotIn("02补充", output)
             self.assertIn("原题manual", output)
             self.assertIn("卷面答案manual", output)
@@ -111,7 +151,41 @@ class ManualMaterialTest(unittest.TestCase):
             self.assertNotIn("错因诊断", output)
         self.assertIn('class="error-card manual-card"', body)
         self.assertIn("原题回放", body)
-        self.assertIn("人 工 讲 解", text)
+        self.assertIn("人 工 核 查", text)
+
+    def test_wrong_question_renderers_print_photo_filename_and_source(self):
+        task = {"subject": "数学", "grade": "四年级", "source_date": "12 月 29 日"}
+        q = question("二-2(1)", "incorrect")
+        q.section = "二、填空"
+        material = manual_only_material(task, [q], [])
+        material.premium["manual_review"] = []
+        material.premium["errors"] = [{
+            "no": "01", "label": "单位换算", "title": "辨析面积单位",
+            "tag": "单位换算｜典型错题", "source": "期末易错题训练.jpg·二、填空：第2题（1）",
+            "original": "一条毛巾的宽约20厘米，面积约8平方分米。",
+            "mine": "卷面答案", "diagnosis": "单位判断错误。",
+            "steps": ["按生活经验估计面积大小。"], "answer": "8平方分米", "check": "合理。",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            html_path = Path(directory) / "errors.html"
+            docx_path = Path(directory) / "errors.docx"
+            premium_html.render(material.premium, html_path)
+            premium_docx.render(material.premium, docx_path)
+            body = html_path.read_text()
+
+            def collect(container):
+                parts = [p.text for p in container.paragraphs]
+                for table in getattr(container, "tables", []):
+                    for row in table.rows:
+                        for cell in row.cells:
+                            parts.extend(collect(cell))
+                return parts
+
+            text = "\n".join(collect(Document(docx_path)))
+        for output in (body, text):
+            self.assertIn("照片出处", output)
+            self.assertIn("期末易错题训练.jpg", output)
+            self.assertIn("第2题（1）", output)
 
     def test_section_numbers_are_sequential_and_manual_review_is_03(self):
         full = {
@@ -155,21 +229,15 @@ class ManualMaterialTest(unittest.TestCase):
         self.assertEqual(records, [])
         self.assertEqual(material.manual_review, [])
 
-    def test_all_audit_rejections_still_produce_manual_sheet(self):
+    def test_all_audit_rejections_do_not_publish_a_partial_manual_sheet(self):
         from test_language_material import FakeLanguageGateway, recognized_fixture
         task = {"subject": "英语", "grade": "三年级", "student_id": "S002",
                 "task_id": "test-manual", "source_date": "1 月 1 日", "source_folder": "/not-here"}
         with patch("src.language_material._call_audit",
                    side_effect=lambda gateway, task, items, **kw: {
                        item["id"]: "审核未通过" for item in items}):
-            records, material = compile_language_pipeline(
-                FakeLanguageGateway(), task, recognized_fixture(), [])
-        self.assertFalse(material.premium.get("errors"))
-        self.assertEqual(len(material.manual_review), 4)
-        self.assertEqual({x["mine"] for x in material.manual_review}, {"错答"})
-        rejected_records = [r for r in records if r.student_answer_raw == "错答"]
-        self.assertTrue(all(r.answer_status == "uncertain" and not r.correct_answer
-                            for r in rejected_records))
+            with self.assertRaisesRegex(ValueError, "未通过.*审校"):
+                compile_language_pipeline(FakeLanguageGateway(), task, recognized_fixture(), [])
 
     def test_human_math_eight_errors_exact_scope_and_units(self):
         data = json.loads(REVIEW_PATH.read_text())
@@ -189,6 +257,62 @@ class ManualMaterialTest(unittest.TestCase):
         other = question("一-6")
         self.assertEqual(approved_questions(task, [other]), {})
         self.assertEqual(approved_questions({**task, "grade": "四年级"}, questions), {})
+
+    def test_g4_math_baseline_covers_all_three_exact_images(self):
+        data = json.loads((REVIEW_PATH.parent / "math_g4_20261229.json").read_text())
+        questions = []
+        for image in data["images"]:
+            q = question(image["image"])
+            q.image = image["image"]
+            q.image_hash = image["image_hash"]
+            questions.append(q)
+        approved = approved_questions({"subject": "数学", "grade": "四年级"}, questions)
+        self.assertEqual(len(approved), 14)
+        self.assertEqual(len({q.image_hash for q in questions}), 3)
+        labels = {raw["source_label"] for raw in approved.values()}
+        self.assertIn("期末易错题训练.jpg·二、填空：第2题", labels)
+        self.assertIn("综合复习 2.jpg·五、解决问题：第3题（2）", labels)
+
+    def test_folder_review_keeps_its_error_scope_and_reuses_exact_image_solution(self):
+        data = json.loads((REVIEW_PATH.parent / "math_g4_20261229.json").read_text())
+        image = next(image for image in data["images"] if image["image"] == "综合复习 2.jpg")
+        baseline = next(item for item in image["questions"] if item["number"] == "四-2(3)")
+        doc_question = {
+            "question_id": "四-2(3)", "question_text": baseline["question"],
+            "student_answer_raw": baseline["student_answer"], "teacher_mark": "incorrect",
+            "human_review": {"status": "incorrect", "source_label": "综合复习 2.jpg·四、明确要求：第2题（3）"},
+        }
+        task = {
+            "subject": "数学", "grade": "四年级",
+            "_manual_review_document": {"source": "四年级人工核查.log", "subject": "数学",
+                "grade": "四年级", "images": [{"image": image["image"],
+                    "image_hash": image["image_hash"], "questions": [doc_question]}]},
+        }
+        q = question("Q001", "incorrect")
+        q.image = image["image"]
+        q.image_hash = image["image_hash"]
+        q.number = "四-2(3)"
+
+        approved = approved_questions(task, [q])
+
+        self.assertEqual(len(approved), 1)
+        self.assertEqual(approved[q.ref]["answer"], "555000；505500")
+        self.assertIn("两个数均符合", approved[q.ref]["steps"][-1])
+        self.assertEqual(approved[q.ref]["topic"], "数的读写与零的读法")
+        self.assertEqual(q.teacher_mark, "incorrect")
+
+    def test_manual_review_groups_parts_and_includes_human_answer(self):
+        first, second = question("10"), question("11")
+        for q, original, answer in ((first, "第10题原文", "答案10"), (second, "第11题原文", "答案11")):
+            q.question = original
+            q.human_review = {"status": "uncertain", "manual_group": "q10", "answer": answer,
+                              "steps": [f"思路{answer}"]}
+        items = build_manual_review([first, second], [case(first, "uncertain"), case(second, "uncertain")], [])
+        self.assertEqual(len(items), 1)
+        self.assertIn("第10题原文", items[0]["original"])
+        self.assertIn("第11题原文", items[0]["original"])
+        self.assertIn("答案10", items[0]["answer"])
+        self.assertIn("答案11", items[0]["answer"])
 
     def test_approved_math_never_reinterpreted_by_model(self):
         data = json.loads(REVIEW_PATH.read_text())

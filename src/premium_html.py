@@ -39,6 +39,7 @@ def error_card(e):
     return f'''<article class="error-card">
 <div class="error-side"><span>错 题 精 讲</span><b>{rich(e["no"])}</b><small>{rich(e.get("label",""))}</small></div>
 <div class="error-main"><h3>{rich(e["title"])}</h3><div class="tag">{rich(e.get("tag",""))}</div>
+<p><strong class="lab">照片出处</strong>{rich(e.get("source", ""))}</p>
 <p><strong class="lab">原题回放</strong>{rich(e["original"])}</p>
 <p><strong class="lab">我的卷面</strong>{rich(e["mine"])}</p>
 <p><strong class="lab">错因诊断</strong>{rich(e["diagnosis"])}</p>
@@ -50,9 +51,8 @@ def error_card(e):
 
 def manual_card(item):
     source = str(item.get("source") or "")
-    image_name, sep, number = source.partition(" · ")
-    title = number if sep else source
-    tag = f"{image_name}｜待人工核对，仅呈现原题与卷面记录" if sep else "待人工核对，仅呈现原题与卷面记录"
+    title = source
+    tag = "题目出处已标注｜需人工确认是否属于错题"
     parts = []
     if item.get("context"):
         parts.append(f'<p><strong class="lab">题目材料</strong>{rich(item["context"])}</p>')
@@ -60,8 +60,12 @@ def manual_card(item):
     if item.get("diagram"):
         parts.append(f'<p><strong class="lab">图示记录</strong>{rich(item["diagram"])}</p>')
     parts.append(f'<p class="answer"><strong class="lab">卷面答案</strong>{rich(item["mine"])}</p>')
+    if item.get("steps"):
+        parts.append(f'<p><strong class="lab">正确思路</strong>{rich("；".join(item["steps"]))}</p>')
+    if item.get("answer"):
+        parts.append(f'<p class="answer"><strong class="lab">参考答案</strong>{rich(item["answer"])}</p>')
     return f'''<article class="error-card manual-card">
-<div class="error-side"><span>人 工 讲 解</span><b>{rich(item["no"])}</b><small>原题·卷面</small></div>
+<div class="error-side"><span>人 工 核 查</span><b>{rich(item["no"])}</b><small>原题·卷面·答案</small></div>
 <div class="error-main"><h3>{rich(title)}</h3><div class="tag">{rich(tag)}</div>
 {''.join(parts)}
 </div></article>'''
@@ -154,6 +158,7 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
 .module-head .txt{{background:var(--light);padding:2.6mm 3.7mm}}
 .module-head h3{{font-size:12.2pt;color:var(--primary);margin-bottom:.7mm}}
 .module-head p{{font-size:8.7pt;color:#42545c;margin:0}}
+.module-coverage{{font-size:8pt;color:var(--accent);font-weight:700;margin:0 0 2mm 13mm}}
 .bullets{{margin:0 0 2.5mm;padding:0;list-style:none}}
 .bullets li{{font-size:9.2pt;line-height:1.68;margin-bottom:1.5mm;padding-left:4.5mm;position:relative}}
 .bullets li:before{{content:"◆";color:var(--accent);font-size:7pt;position:absolute;left:0;top:.35mm}}
@@ -234,12 +239,12 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
         h.append('</div>')
     if d.get("manual_review"):
         h.append('<div class="page-start">' + section_header(
-            nums["manual_review"], "人工讲解题目",
-            "以下为未纳入错题精讲的题目，仅保留原题和卷面答案；疑点由人工核对，不视为全部已经判错。",
+            nums["manual_review"], "人工核查题目",
+            "以下题目是否属于错题仍需人工确认；保留原题、卷面记录、参考答案和解题思路。",
         ))
         h.extend(manual_card(item) for item in d["manual_review"])
         for image in d.get("manual_review_sources", []):
-            h.append('<div class="page-start"><h2 class="mini">人工讲解原卷参考</h2>'
+            h.append('<div class="page-start"><h2 class="mini">人工核查原卷参考</h2>'
                      f'<p>{rich(image["name"])}（保留图形及原始笔迹）</p>'
                      f'<img alt="原卷参考" style="max-width:100%;max-height:230mm" '
                      f'src="{html.escape(image["data_uri"], quote=True)}"></div>')
@@ -249,6 +254,8 @@ h1,h2,h3,h4{{margin:0;line-height:1.3}}
         h.append('<div class="page-start">' + section_header(nums["modules"], "知识点梳理与针对性例题", d.get("modules_intro", "")))
         for i, m in enumerate(d["modules"], 1):
             h.append(f'<div class="module-head"><div class="num">{i:02d}</div><div class="txt"><h3>{rich(m["title"])}</h3><p>{rich(m.get("idea",""))}</p></div></div>')
+            if m.get("error_refs"):
+                h.append(f'<p class="module-coverage"><b>覆盖错题精讲：</b>{rich("、".join(m["error_refs"]))}</p>')
             if m.get("bullets"):
                 h.append('<ul class="bullets">' + "".join(f"<li>{rich(b)}</li>" for b in m["bullets"]) + '</ul>')
             if m.get("table"):

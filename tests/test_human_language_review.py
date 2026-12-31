@@ -43,6 +43,38 @@ def analysis(q):
 
 
 class HumanLanguageReviewTest(unittest.TestCase):
+    def test_folder_manual_document_locks_questions_for_chinese_and_english(self):
+        from src.model_gateway import ModelGatewayError
+
+        for subject in ("语文", "英语"):
+            recognized_page = [{"file": "作业.jpg", "image_hash": "img-hash", "parsed": {
+                "questions": [{"question_id": "二-1", "section_title": "二、填空",
+                    "question_text": "根据题意填写答案。", "student_answer_raw": "学生答案",
+                    "teacher_mark": "incorrect", "evidence_status": "clear"}],
+            }}]
+            document = {"source": "人工核查.log", "subject": subject, "grade": "四年级",
+                "images": [{"image": "作业.jpg", "image_hash": "img-hash", "questions": [{
+                    "question_id": "二-1", "section_title": "二、填空",
+                    "question_text": "根据题意填写答案。", "student_answer_raw": "学生答案",
+                    "teacher_mark": "incorrect", "human_review": {
+                        "status": "incorrect", "topic": "阅读理解", "answer": "标准答案",
+                        "diagnosis": "未按题目要求作答。", "steps": ["回到题目找要求。"],
+                        "check": "逐字核对题目要求。",
+                    },
+                }]}]}
+            task = {**TASK, "subject": subject, "_manual_review_document": document}
+
+            class NoModel:
+                def generate_json(self, *args, **kwargs):
+                    raise ModelGatewayError("manual document must skip classification")
+
+            questions, cases = review_language(NoModel(), task, recognized_page)
+            self.assertEqual(len(questions), 1)
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(cases[0].status, "incorrect")
+            self.assertEqual(cases[0].answer, "标准答案")
+            self.assertIn("作业.jpg", cases[0].source)
+
     def test_corrects_old_ocr_and_supplies_missing_questions_without_duplicates(self):
         questions = approved_questions()
         self.assertEqual(len(questions), 3)
@@ -111,16 +143,12 @@ class HumanLanguageReviewTest(unittest.TestCase):
         self.assertTrue(all(r.answer_status == "incorrect" for r in records))
         self.assertEqual(len(build_manual_review(questions, [], [])), 3)
 
-    def test_model_failure_fallback_preserves_human_facts(self):
+    def test_model_failure_does_not_publish_a_partial_question_sheet(self):
         from src.model_gateway import ModelGatewayError
         with patch("src.language_material._compile_language_pipeline",
                    side_effect=ModelGatewayError("service unavailable")):
-            records, material = compile_language_pipeline(SimpleNamespace(), TASK, recognized(), [])
-        self.assertEqual(len(material.manual_review), 3)
-        self.assertEqual({r.question_number: r.student_answer_raw for r in records},
-                         {"10": "C", "11": "A", "12": "C"})
-        self.assertFalse(material.premium.get("errors"))
-        self.assertIn("01 / 01", material.premium["cover"]["issue"])
+            with self.assertRaisesRegex(ModelGatewayError, "service unavailable"):
+                compile_language_pipeline(SimpleNamespace(), TASK, recognized(), [])
 
     def test_human_questions_do_not_revert_to_ocr_on_image_recheck(self):
         class Gateway:

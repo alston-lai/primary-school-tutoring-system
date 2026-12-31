@@ -111,7 +111,7 @@ class TaskDeletionTest(unittest.TestCase):
             student_id="S001", grade_profile_id="G4", grade="四年级", subject="语文",
             source_date="12 月 25 日", source_folder=str(self.folder), source_files=[self.image],
         )
-        output = self.folder / "周末补习教材_四年级_语文.pdf"
+        output = self.folder / "周末补习教材_四年级_语文.docx"
         output.write_bytes(b"published")
         writing = threading.Event()
         resume = threading.Event()
@@ -132,7 +132,7 @@ class TaskDeletionTest(unittest.TestCase):
 
         with (
             patch.object(self.executor.gateway, "recognize_image", return_value={"parsed": {"questions": []}}),
-            patch("src.task_runner.generate_pdf", side_effect=generate),
+            patch("src.task_runner.generate_docx", side_effect=generate),
         ):
             try:
                 self.assertTrue(self.executor.submit(task_id))
@@ -142,4 +142,4 @@ class TaskDeletionTest(unittest.TestCase):
                 resume.set()
                 self.executor.queue.join()
         self.assertEqual(output.read_bytes(), b"published")
-        self.assertFalse(list(self.folder.glob("*.docx")))
+        self.assertFalse(list(self.folder.glob("*.pdf")))

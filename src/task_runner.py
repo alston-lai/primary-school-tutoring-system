@@ -8,7 +8,7 @@ from pathlib import Path
 from .archiving import archive_task_source
 from .config import HOMEWORK_WORKSPACE_ROOT
 from .db import Database
-from .document import generate_pdf
+from .document import generate_docx
 from .experience_store import ExperienceStore
 from .logging_module import application_logger
 from .material import Exercise, MaterialData
@@ -22,7 +22,7 @@ from .model_gateway import (
 )
 from .recognition_cache import RecognitionCache
 from .task_cancellation import TaskCancellation, TaskCancelled
-from .tasks import TaskRuntime, weekly_pdf_path
+from .tasks import TaskRuntime, weekly_docx_path
 from .learning import LearningRepository, QuestionResult
 
 
@@ -165,9 +165,32 @@ class TaskExecutor:
             self.runtime.set_image_progress(task_id, 0, total)
             self.runtime.transition(task_id, "inputs_validated", "源图片清单已校验")
 
+            from .manual_review_document import load_manual_review_for_task
+            manual_document = load_manual_review_for_task(
+                source_folder, subject=task["subject"], grade=task.get("grade") or "",
+            )
+
             step = "vision"
             recognized: list[dict] = []
             failures: list[str] = []
+            manual_index_only = bool(manual_document and manual_document.get("index_only"))
+            if manual_document:
+                task["_manual_review_document"] = manual_document
+            if manual_document and not manual_index_only:
+                for image_set in manual_document["images"]:
+                    recognized.append({
+                        "file": image_set["image"],
+                        "image_hash": image_set["image_hash"],
+                        "parsed": {"page_title": Path(image_set["image"]).stem,
+                                   "questions": image_set["questions"]},
+                    })
+                self.runtime.set_image_progress(task_id, total, total)
+                application_logger.info(
+                    "发现人工核查标准文档，跳过整页题目识别：task_id=%s，文档=%s，标准错题=%s，覆盖照片=%s",
+                    task_id, manual_document["source"],
+                    sum(len(item["questions"]) for item in manual_document["images"]),
+                    len(manual_document["images"]),
+                )
             self.gateway.reload_config()
             self.gateway.begin_task(task_id, self.gateway.config_store.task_token_budget())
             providers, models, routing = self.gateway.providers, self.gateway.models, self.gateway.routing
@@ -183,7 +206,7 @@ class TaskExecutor:
                 if model and model.provider in providers else legacy_hash
             )
 
-            for index, image in enumerate(files, 1):
+            for index, image in enumerate(files if not (manual_document and not manual_index_only) else [], 1):
                 cancellation.check()
                 application_logger.info(
                     "开始处理第%s张图片，共%s张：%s",
@@ -371,16 +394,16 @@ class TaskExecutor:
             attach_manual_source_images(material, task)
             self.runtime.transition(task_id, "material_generated", "辅导材料数据已生成")
 
-            step = "pdf"
-            pdf_path = generate_pdf(
+            step = "docx"
+            docx_path = generate_docx(
                 material,
-                weekly_pdf_path(task, personalized=is_math or bool(getattr(material, "premium", None))),
+                weekly_docx_path(task, personalized=is_math or bool(getattr(material, "premium", None))),
                 publish=publish,
                 cancellation=cancellation,
             )
             cancellation.check()
-            self.runtime.transition(task_id, "pdf_generated", f"PDF已生成：{pdf_path}", pdf_path=pdf_path)
-            self.runtime.transition(task_id, "completed", "任务处理完成，可下载 PDF")
+            self.runtime.transition(task_id, "docx_generated", f"DOCX已生成：{docx_path}", docx_path=docx_path)
+            self.runtime.transition(task_id, "completed", "任务处理完成，可下载 Word 文档")
             try:
                 cancellation.check()
                 if self.runtime.get_task(task_id):

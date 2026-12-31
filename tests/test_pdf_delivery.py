@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.db import Database
-from src.document import generate_pdf, is_pdf
+from src.document import generate_docx, generate_pdf, is_docx, is_pdf
 from src.material import Exercise, MaterialData
 from src.pdf_print import _register_font
 from src.task_runner import TaskExecutor
@@ -85,7 +85,52 @@ class PdfDeliveryTest(unittest.TestCase):
             self.assertEqual(stored["status"], "completed")
             self.assertEqual(stored["completed_at"], original_completion)
 
-    def test_pdf_failure_marks_task_failed_without_docx_artifact(self):
+    def test_generate_docx_is_valid_and_leaves_no_sidecars(self):
+        output = self.folder / "周末补习教材_四年级_数学.docx"
+        generated = generate_docx(self.material, output)
+        self.assertTrue(is_docx(generated))
+        self.assertGreater(generated.stat().st_size, 1024)
+        self.assertFalse(list(self.folder.glob("*.pdf")))
+        self.assertFalse(list(self.folder.glob(".premium-*.html")))
+        self.assertFalse(list(self.folder.glob(".docx-work-*")))
+
+    def test_existing_docx_can_be_downloaded_without_rerunning_models(self):
+        docx_path = self.folder / "周末补习教材_四年级_数学_个性化.docx"
+        generate_docx(self.material, docx_path)
+        original_completion = "2026-12-25T12:00:00+00:00"
+        with self.db.transaction() as connection:
+            connection.execute(
+                "UPDATE task_records SET completed_at = ?, docx_path = ? WHERE task_id = ?",
+                (original_completion, str(docx_path), self.task_id),
+            )
+        with (
+            patch("src.webapp.TaskExecutor", return_value=self.executor),
+            patch("src.webapp.HOMEWORK_WORKSPACE_ROOT", self.folder),
+            patch.object(self.executor.gateway, "recognize_image") as recognize,
+        ):
+            client = create_app(self.db).test_client()
+            task = client.get("/api/tasks").get_json()["data"][0]
+            self.assertEqual(task["docx_name"], docx_path.name)
+            self.assertTrue(task["can_download_docx"])
+            self.assertFalse(task["can_download_pdf"])
+            response = client.get(f"/api/tasks/{self.task_id}/docx")
+            try:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.mimetype,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+                self.assertTrue(response.data.startswith(b"PK"))
+            finally:
+                response.close()
+            self.assertEqual(client.get(f"/api/tasks/{self.task_id}/pdf").status_code, 404)
+            self.assertEqual(client.post(f"/api/tasks/{self.task_id}/docx").status_code, 405)
+            recognize.assert_not_called()
+            stored = self.runtime.get_task(self.task_id)
+            self.assertEqual(stored["status"], "completed")
+            self.assertEqual(stored["completed_at"], original_completion)
+
+    def test_docx_failure_marks_task_failed_without_artifact(self):
         image = self.folder / "语文.jpg"
         image.write_bytes(b"language image")
         task_id, _ = self.runtime.create_task(
@@ -94,14 +139,14 @@ class PdfDeliveryTest(unittest.TestCase):
         )
         with (
             patch.object(self.executor.gateway, "recognize_image", return_value={"parsed": {"questions": []}}),
-            patch("src.task_runner.generate_pdf", side_effect=ValueError("PDF 转换器不可用")),
+            patch("src.task_runner.generate_docx", side_effect=ValueError("DOCX 排版失败")),
         ):
             self.executor._run(task_id)
         task = self.runtime.get_task(task_id)
-        self.assertEqual((task["status"], task["error_step"]), ("failed", "pdf"))
+        self.assertEqual((task["status"], task["error_step"]), ("failed", "docx"))
         self.assertFalse(list(self.folder.glob("*.docx")))
         self.assertFalse(list(self.folder.glob("*.pdf")))
-        self.assertFalse(list(self.folder.glob(".pdf-work-*")))
+        self.assertFalse(list(self.folder.glob(".docx-work-*")))
 
     def test_pdf_failure_leaves_no_docx_in_output_folder(self):
         output = self.folder / "weekly.pdf"

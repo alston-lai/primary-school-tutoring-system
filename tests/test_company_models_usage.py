@@ -204,7 +204,7 @@ routing:
     def test_configured_company_models_are_unlimited_and_paid_model_has_larger_cap(self):
         store = ModelConfigStore(Path(__file__).resolve().parent.parent / "config" / "models.yaml")
         _providers, models, routing = store.load()
-        for name in ("qwen35_luxsan", "qwen38_luxsan", "dpv4_luxsan",
+        for name in ("qwen35_luxsan", "dpv4_luxsan",
                      "deepseek_flash_gpustack", "qwen27_gpustack"):
             self.assertIsNone(models[name].max_tokens, name)
         self.assertEqual(models["deepseek_private_high"].max_tokens, 32768)

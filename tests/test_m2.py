@@ -38,17 +38,26 @@ class M2Tests(unittest.TestCase):
         providers, models, routing = config.load()
         self.assertIn("luxsan", providers)
         self.assertIn("gpustack", providers)
-        self.assertIn("qwen38_luxsan", models)
+        self.assertIn("qwen35_luxsan", models)
         self.assertIn("deepseek_flash_gpustack", models)
-        # 五个公司模型全部可加载，默认路由器依据公司模型测试选择。
+        # 四个公司模型全部可加载（Luxbuddy_Qwen3.8 与 Qwen3.5-397 同后端，已移除），
+        # 默认路由器依据公司模型测试选择。
         self.assertEqual(
             {model.model_id for model in models.values()},
-            {"Luxbuddy_Qwen3.5-397", "Luxbuddy_Qwen3.8", "Luxbuddy_DPV4-Flash",
+            {"Luxbuddy_Qwen3.5-397", "Luxbuddy_DPV4-Flash",
              "deepseek-v4-flash-0731", "Qwen3.8-27B-FP8", "deepseek-flash"},
         )
         self.assertEqual(routing.vision_primary, "deepseek_flash_gpustack")
         self.assertEqual(routing.audit, "deepseek_flash_gpustack")
         self.assertEqual(routing.quality_audit, "qwen35_luxsan")
+        # material / practice 的备用必须是独立后端的 27B-FP8，不能是与审校同后端的 Qwen3.8。
+        self.assertEqual(routing.material_fallback, "qwen27_gpustack")
+        self.assertEqual(routing.practice_fallback, "qwen27_gpustack")
+        # quality_audit 的备用也不能是生成主模型 deepseek_flash_gpustack，否则降级后独立审校失效。
+        self.assertEqual(routing.quality_audit_fallback, "qwen27_gpustack")
+        self.assertNotEqual(routing.quality_audit_fallback, routing.material)
+        self.assertNotEqual(routing.quality_audit_fallback, routing.practice)
+        self.assertNotEqual(routing.quality_audit_fallback, routing.quality_audit)
         self.assertNotIn("vision", models["dpv4_luxsan"].capabilities)
         # 付费 DeepSeek 只能出现在最后兜底位，且显式使用 High 档。
         paid = models["deepseek_private_high"]
@@ -135,7 +144,7 @@ class M2Tests(unittest.TestCase):
         cache.put(
             image_hash=image_hash,
             preprocessing_version="image-v1",
-            model_id="Luxbuddy_Qwen3.8",
+            model_id="Luxbuddy_Qwen3.5-397",
             model_config_hash="config-hash",
             prompt_version=VISION_PROMPT_VERSION,
             schema_version=VISION_SCHEMA_VERSION,
@@ -147,7 +156,7 @@ class M2Tests(unittest.TestCase):
         reused = cache.get(
             image_hash=image_hash,
             preprocessing_version="image-v1",
-            model_id="Luxbuddy_Qwen3.8",
+            model_id="Luxbuddy_Qwen3.5-397",
             model_config_hash="config-hash",
             prompt_version=VISION_PROMPT_VERSION,
             schema_version=VISION_SCHEMA_VERSION,

@@ -8,7 +8,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 from .archiving import archive_task_source
 from .config import PROJECT_ROOT, HOMEWORK_WORKSPACE_ROOT
 from .db import Database
-from .document import is_pdf
+from .document import is_docx, is_pdf
 from .tasks import TaskRuntime
 from .backup import create_backup, restore_backup
 from .logging_module import application_logger
@@ -675,10 +675,16 @@ def create_app(database: Database | None = None) -> Flask:
         return None
 
     def task_pdf(task: dict) -> Path | None:
-        if task["status"] != "completed" or not task["pdf_path"]:
+        if task["status"] != "completed" or not task.get("pdf_path"):
             return None
         file = task_file(task, Path(task["pdf_path"]), ".pdf")
         return file if file and is_pdf(file) else None
+
+    def task_docx(task: dict) -> Path | None:
+        if task["status"] != "completed" or not task.get("docx_path"):
+            return None
+        file = task_file(task, Path(task["docx_path"]), ".docx")
+        return file if file and is_docx(file) else None
 
     @app.get("/api/tasks")
     def list_tasks():
@@ -717,7 +723,7 @@ def create_app(database: Database | None = None) -> Flask:
             "task_id, student_id, grade, subject, source_date, "
             "status, processing_status, archive_status, image_total, "
             "image_current, created_at, source_folder, processing_config_hash, "
-            "pdf_path, error_step, processing_error, archive_error"
+            "pdf_path, docx_path, error_step, processing_error, archive_error"
         )
         connection = database.connect()
         try:
@@ -741,10 +747,14 @@ def create_app(database: Database | None = None) -> Flask:
         tasks = []
         for row in rows:
             task = dict(row)
+            docx = task_docx(task)
             pdf = task_pdf(task)
+            task["docx_name"] = docx.name if docx else None
+            task["can_download_docx"] = bool(docx)
             task["pdf_name"] = pdf.name if pdf else None
-            for key in ("source_folder", "processing_config_hash", "pdf_path"):
-                task.pop(key)
+            task["can_download_pdf"] = bool(pdf)
+            for key in ("source_folder", "processing_config_hash", "pdf_path", "docx_path"):
+                task.pop(key, None)
             tasks.append(task)
         payload = {
             "success": True,
@@ -774,6 +784,20 @@ def create_app(database: Database | None = None) -> Flask:
                 "error": {"code": "TASK_NOT_FOUND", "message": "任务不存在"},
             }), 404
         return jsonify({"success": True, "data": task, "error": None})
+
+    @app.get("/api/tasks/<task_id>/docx")
+    def download_task_docx(task_id: str):
+        task = runtime.get_task(task_id)
+        docx = task_docx(task) if task else None
+        if docx is None:
+            return jsonify({"success": False, "data": None, "error": {
+                "code": "DOCX_NOT_AVAILABLE", "message": "此任务没有可下载的 Word 文档",
+            }}), 404
+        return send_file(
+            docx,
+            mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            as_attachment=True,
+        )
 
     @app.get("/api/tasks/<task_id>/pdf")
     def download_task_pdf(task_id: str):
@@ -985,6 +1009,8 @@ def create_app(database: Database | None = None) -> Flask:
         return dict(row) if row else None
 
     def review_response_data(row: dict) -> dict:
+        docx = Path(row["docx_path"]) if row.get("docx_path") else None
+        docx_ok = bool(docx and docx.is_file())
         pdf = Path(row["pdf_path"]) if row.get("pdf_path") else None
         pdf_ok = bool(pdf and pdf.is_file())
         meta = review_type_meta(row.get("review_type") or "")
@@ -1010,6 +1036,8 @@ def create_app(database: Database | None = None) -> Flask:
             "created_at": row.get("created_at"),
             "completed_at": row.get("completed_at"),
             "error_message": row.get("error_message"),
+            "docx_name": docx.name if docx_ok else None,
+            "can_download_docx": docx_ok,
             "pdf_name": pdf.name if pdf_ok else None,
             "can_download_pdf": pdf_ok,
         }
@@ -1178,8 +1206,10 @@ def create_app(database: Database | None = None) -> Flask:
             not force_new
             and row
             and row["status"] == "completed"
-            and row.get("pdf_path")
-            and Path(row["pdf_path"]).is_file()
+            and (
+                (row.get("docx_path") and Path(row["docx_path"]).is_file())
+                or (row.get("pdf_path") and Path(row["pdf_path"]).is_file())
+            )
         ):
             return jsonify({
                 "success": True,
@@ -1207,6 +1237,25 @@ def create_app(database: Database | None = None) -> Flask:
             "data": {**data, "reused": False, "generated": True},
             "error": None,
         }), 201
+
+    @app.get("/api/reviews/<review_task_id>/docx")
+    def download_review_docx(review_task_id: str):
+        row = review_record(review_task_id)
+        path = Path(row["docx_path"]) if row and row.get("docx_path") else None
+        if not path or not path.is_file():
+            return jsonify({
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": "REVIEW_DOCX_NOT_AVAILABLE",
+                    "message": "此复习资料暂无可下载的 Word 文档",
+                },
+            }), 404
+        return send_file(
+            path,
+            mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            as_attachment=True,
+        )
 
     @app.get("/api/reviews/<review_task_id>/pdf")
     def download_review_pdf(review_task_id: str):

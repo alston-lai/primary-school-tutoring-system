@@ -167,6 +167,7 @@ const taskStatusNames = {
   pending: "排队中", processing: "处理中", inputs_validated: "校验输入",
   vision_completed: "识别完成", verification_completed: "复核完成", analysis_saved: "批改已保存",
   material_generated: "教材已编写", docx_created: "排版处理中",
+  docx_generated: "Word 文档已生成",
   pdf_pending: "正在生成 PDF", pdf_exporting: "正在生成 PDF", pdf_generated: "PDF 已生成",
   completed: "已完成", failed: "处理失败", cancelled: "已停止",
 };
@@ -175,13 +176,14 @@ const archiveStatusNames = {
 };
 
 function stageLabel(task) {
+  if (task.error_step === "docx") return "Word 文档生成失败";
   if (task.error_step === "pdf") return "PDF 生成失败";
   const name = task.processing_status || task.status;
   return taskStatusNames[name] || name;
 }
 
 function pdfFailureMessage(task) {
-  if (task.error_step !== "pdf" || !task.processing_error) return "";
+  if (!["docx", "pdf"].includes(task.error_step) || !task.processing_error) return "";
   try {
     return JSON.parse(task.processing_error).message || "";
   } catch (_) {
@@ -298,10 +300,13 @@ async function loadTasks() {
   renderTaskPagination(pagination);
   document.querySelector("#material-list").innerHTML = result.data.map(task => {
     const {student, subject, status} = taskCells(task);
-    const delivery = task.pdf_name
-      ? `<a class="button button--primary button--compact" title="${escapeHtml(task.pdf_name)}"
-        href="/api/tasks/${encodeURIComponent(task.task_id)}/pdf">下载 PDF</a>`
-      : '<span class="muted">暂无 PDF</span>';
+    const delivery = task.docx_name
+      ? `<a class="button button--primary button--compact" title="${escapeHtml(task.docx_name)}"
+        href="/api/tasks/${encodeURIComponent(task.task_id)}/docx">下载 Word</a>`
+      : task.pdf_name
+        ? `<a class="button button--primary button--compact" title="${escapeHtml(task.pdf_name)}"
+          href="/api/tasks/${encodeURIComponent(task.task_id)}/pdf">下载 PDF</a>`
+        : '<span class="muted">暂无文档</span>';
     return `<tr><td>${student}</td><td>${subject}</td><td>${escapeHtml(task.source_date)}</td>
       <td title="${escapeHtml(pdfFailureMessage(task))}">${status}</td><td>${delivery}</td></tr>`;
   }).join("") || '<tr><td colspan="5" class="empty-row">暂无学习资料</td></tr>';
@@ -333,7 +338,10 @@ async function loadReviews() {
     const statusTitle = item.error_message ? ` title="${escapeHtml(item.error_message)}"` : "";
     const status = `<span class="pill pill--${tone}"${statusTitle}>${escapeHtml(reviewStatusNames[item.status] || item.status)}</span>`;
     let delivery = '<span class="muted">暂无</span>';
-    if (item.can_download_pdf) {
+    if (item.can_download_docx) {
+      delivery = `<a class="button button--primary button--compact" title="${escapeHtml(item.docx_name)}"
+        href="/api/reviews/${encodeURIComponent(item.review_task_id)}/docx">下载 Word</a>`;
+    } else if (item.can_download_pdf) {
       delivery = `<a class="button button--primary button--compact" title="${escapeHtml(item.pdf_name)}"
         href="/api/reviews/${encodeURIComponent(item.review_task_id)}/pdf">下载 PDF</a>`;
     }
@@ -363,7 +371,7 @@ document.querySelector("#review-form").addEventListener("submit", async event =>
     const data = result.data;
     setStatus(status, data.reused
       ? `已复用相同范围的复习资料：${data.title}（第 ${data.batch_no} 批）。`
-      : `复习资料已生成：${data.title}（第 ${data.batch_no} 批），可在下方下载 PDF。`);
+      : `复习资料已生成：${data.title}（第 ${data.batch_no} 批），可在下方下载 Word 文档。`);
     await loadReviews();
   } catch (error) {
     setStatus(status, error.message, true);
@@ -633,7 +641,7 @@ document.querySelector("#task-form").addEventListener("submit", async event => {
   body.grade_profile_id = body.grade === "三年级" ? "G3" : "G4";
   await saveSetting(event.currentTarget.querySelector('button[type="submit"]'),
     document.querySelector("#submit-result"), "/api/tasks", "POST", body, data =>
-      data.created ? `任务已创建：${data.task_id}。完成后可在「学习资料」下载 PDF。` : `已找到相同任务：${data.task_id}。`);
+      data.created ? `任务已创建：${data.task_id}。完成后可在「学习资料」下载 Word 文档。` : `已找到相同任务：${data.task_id}。`);
   await refreshTasks();
 });
 

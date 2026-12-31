@@ -37,7 +37,6 @@ class ModelConfig:
 COMPANY_PROVIDERS = {"luxsan", "gpustack"}
 COMPANY_MODEL_IDS = {
     "Luxbuddy_Qwen3.5-397",
-    "Luxbuddy_Qwen3.8",
     "Luxbuddy_DPV4-Flash",
     "deepseek-v4-flash-0731",
     "Qwen3.8-27B-FP8",

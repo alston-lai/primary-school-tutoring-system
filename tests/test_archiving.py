@@ -132,15 +132,15 @@ class ArchivingTest(unittest.TestCase):
             source_files=[self.image],
         )
 
-        def fake_generate_pdf(material, output_path, *, publish=None, cancellation=None):
+        def fake_generate_docx(material, output_path, *, publish=None, cancellation=None):
             output = Path(output_path)
-            output.write_bytes(b"%PDF-1.4\n" + b"0" * 2048 + b"\n%%EOF")
+            output.write_bytes(b"docx fixture")
             return output
 
         executor = TaskExecutor(self.db, workspace_root=self.root)
         with (
             patch.object(executor.gateway, "recognize_image", return_value={"parsed": {"questions": []}}),
-            patch("src.task_runner.generate_pdf", side_effect=fake_generate_pdf),
+            patch("src.task_runner.generate_docx", side_effect=fake_generate_docx),
         ):
             executor._run(task_id)
         task = self.runtime.get_task(task_id)
@@ -149,7 +149,7 @@ class ArchivingTest(unittest.TestCase):
         self.assertEqual(task["archive_status"], "archive_completed")
         self.assertFalse(self.source.exists())
         self.assertTrue((destination / self.image.name).is_file())
-        self.assertTrue((destination / task["pdf_path"].split("/")[-1]).is_file())
+        self.assertTrue((destination / task["docx_path"].split("/")[-1]).is_file())
         self.assertEqual(task["source_folder"], str(destination))
 
     def test_manual_archive_endpoint_for_pending_completed_task(self):

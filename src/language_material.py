@@ -12,6 +12,7 @@ import hashlib
 import re
 import tempfile
 import unicodedata
+from difflib import SequenceMatcher
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from .learning import QuestionResult
 from .logging_module import application_logger
 from .material import Exercise
 from .math_material import EVIDENCE_STATES, collect_questions, lines, objects, text
-from .model_gateway import ModelGateway, ModelGatewayError
+from .model_gateway import ModelGateway, ModelGatewayError, escalation_models, model_for_attempt
 from .premium_builder import (
     ERROR_TITLES, PREFLIGHT, base_stats, build_cover, build_coverage, build_pending,
     build_source_line, clean, clean_error_cards, clean_list, date_label, finalize_material,
@@ -39,7 +40,7 @@ from .human_language_review import apply_approved_language_reviews, human_answer
 from .evidence import crop_question, merge_image_result, question_evidence, resolve_text_contexts
 
 
-LANGUAGE_MATERIAL_VERSION = "weekly-language-v2"
+LANGUAGE_MATERIAL_VERSION = "weekly-language-v3"
 LEVELS = ("基础", "巩固", "挑战")
 SUBJECT_NAMES = ("语文", "英语")
 
@@ -138,6 +139,14 @@ LANGUAGE_REVIEW_PROMPT = """
 14. 学生自改链、老师批改和订正按时间顺序写入 answer_trace；最终原答须使用用户人工核查确认的版本，不能反过来按订正或模型预期改写。
 """
 
+MANUAL_DOCUMENT_EXPLANATION_PROMPT = """
+人工核查文档已把输入中的每道题确认为错题。只补充这些题目的教学内容，不复核对错、不增删题目或题号。
+保留文档给出的题干、卷面答案、标准答案、知识点和分析；缺少时再补。按学生年级写正确答案、具体诊断、2至4步思路和检验。
+题目条件不够时说明缺失内容，不得猜题。每个ref返回一个case。只返回JSON：
+{"cases":[{"ref":"原ref","answer":"标准答案","topic":"知识点","diagnosis":"简洁具体","steps":["步骤内容","步骤内容"],"check":"检验方法"}]}
+steps 每项不自带序号。
+"""
+
 REPAIR_PROMPT = """
 你是独立的小学语文/英语教材修订老师。下面项目的答案或解析被独立审校退回，请重新独立解题并修订，只返回JSON：
 {"errors":[{"id":"错题01","answer":"修订后的正确答案","diagnosis":"修订后的错因与解析","steps":["2至4步思路"],"check":"检验或迁移一句"}],
@@ -186,28 +195,41 @@ CORE_PROMPT = """
 MODULES_PROMPT = """
 你是小学语文/英语特级教师。根据 confirmed_cases 和 weak_points 编写“知识点梳理与针对性例题”模块，只返回JSON：
 英语只生成非听力内容，不生成听录音、听写、Listening练习或解析。
-{"modules":[{"title":"方法卡主题","idea":"一句核心方法","bullets":["4至5条：原理、正误对比、易错点、检查或记忆口诀"],
+{"modules":[{"title":"方法卡主题","refs":["该模块覆盖的错题case ref"],"case_coverage":[{"ref":"错题ref","topic":"对应考点","method":"本模块实际讲解的方法"}],"idea":"一句核心方法","bullets":["4至5条：原理、正误对比、易错点、检查或记忆口诀"],
 "table":{"headers":["3至4个短表头"],"rows":[["3至5行简明对比/易错例"]]},
 "examples":[{"title":"针对性例题 x｜主题","q":"完整题干，不照抄原题或作业","hint":"一句思路导航","a":"完整解答与检验"}]}]}
-要求：共生成 requested_modules 个不同主题模块，覆盖主要薄弱点与知识领域；每个模块按小学教材边界、不猜教材版本；table 3至5行、每行与表头等长，用简短中文/英文；每个模块2道例题（基础迁移+容易踩的变式），英语保留完整英文句子和中文解释，语文答案符合规范字形与表述；不编造未提供的事实，不出现内部ref。不要Markdown。
+知识点整理规则：先逐条查看所有确认错题及具体知识点，再按需要掌握的核心方法归类。每道错题必须在至少一个模块的 refs 和 case_coverage 中；知识点相同或解题方法相近的错题合并到同一模块，不为凑数拆分同类内容；不同核心方法分开讲。模块数量由归并后的实际知识点决定，可少于错题数，也可达到错题数，不遗漏任何错题的知识点和错因。case_coverage 中要为每条ref写清对应考点和本模块实际讲解的方法。模块的 case_diagnoses 要完整保留该模块内各错题类型和错因。
+要求：共生成不超过 requested_modules_max 个不同主题模块，覆盖全部错题知识点；每个模块必须列出实际覆盖的 refs，不能漏 ref 或挂名。每个模块按小学教材边界、不猜教材版本；table 3至5行、每行与表头等长，用简短中文/英文；每个模块2道例题（基础迁移+容易踩的变式），英语保留完整英文句子和中文解释，语文答案符合规范字形与表述；不编造未提供的事实。不要Markdown。
+"""
+
+REPAIR_LANGUAGE_MODULES_PROMPT = """
+你是小学语文/英语特级教师。独立审校退回了部分知识卡/例题，请逐条修正退回原因，并返回修正后的完整知识模块。
+只返回JSON：{"modules":[{"title":"方法卡主题","refs":["该模块覆盖的错题case ref"],"case_coverage":[{"ref":"错题ref","topic":"对应考点","method":"本模块实际讲解的方法"}],"idea":"一句核心方法","bullets":["4至5条：原理、正误对比、易错点、检查或记忆口诀"],"table":{"headers":["3至4个短表头"],"rows":[["3至5行简明对比/易错例"]]},"examples":[{"title":"针对性例题 x｜主题","q":"完整题干，不照抄原题或作业","hint":"一句思路导航","a":"完整解答与检验"}]}]}
+要求：
+1. 只修 modules_to_repair 中列出的问题模块，返回的每个模块 title 必须与对应待修复模块 title 完全一致，并完整保留该目标全部 refs；case_coverage 逐题写清 topic 和 method。
+2. 每个模块至少4条规则、2道例题（基础迁移+容易踩的变式），必须返回完整模块内容，不能只返回修改的句子。
+3. 必须根据 reviewed_cases 中的真实题干、学生作答、正确答案和具体错因编写讲解；不得编造原文、搭配或条件，不得把正确项改错。
+4. 逐条解决 rejection_reasons：答案、解析、规则、错因必须互相一致；英语语法/搭配必须成立且题干有唯一答案，语文标点、字形、病句病因和排序承接依据必须准确完整；解析要说明具体依据，不能只给逐项判断或空泛半句。
+5. 例题不得照抄原题或作业，英语保留完整英文句子和中文解释，语文答案符合规范字形与表述；只返回被要求返修的模块，不返回其他模块。
+6. 输出前逐条自检：title 与目标一致；refs 一个不少；每条 rejection_reasons 都已解决；规则与例题答案完全自洽。不要Markdown。
 """
 
 PRACTICE_PROMPT = """
 你是小学语文/英语老师。根据传入的 modules 编写可打印的分层练习，只返回JSON：
 英语只生成非听力内容，不生成听录音、听写、Listening练习或解析。
-{"基础":{"sections":[{"heading":"一、题型栏目名","items":[{"q":"完整题干，不含答案","lines":0,"answer":"标准答案","explanation":"一句思路、易错提醒或评分要点"}]}]},
+{"基础":{"sections":[{"heading":"一、题型栏目名","items":[{"q":"完整题干，不含答案","lines":0,"answer":"标准答案","explanation":"一句思路、易错提醒或评分要点","module":1,"case_refs":["实际训练的错题ref"]}]}]},
 "巩固":{"sections":[...]},
 "挑战":{"sections":[...]}}
 要求：
 1. requested_counts 是各层最终需要题数；missing_counts 是本次仍缺题数，只生成缺少的题；已有题干 avoid_questions 不得重复。
-2. 每层分2至3个题型栏目，heading用“一、看拼音写词语”等；基础练单项技能，巩固设易错陷阱，挑战迁移/比较/开放表达；覆盖全部模块，难度适合小学。
+2. 每层分2至3个题型栏目，heading用“一、看拼音写词语”等；基础练单项技能，巩固设易错陷阱，挑战迁移/比较/开放表达；覆盖全部模块、所有已通过审校的错题ref，以及 manual_review_targets 中的全部人工审核题ref。每题用module标明知识模块，case_refs列出本题实际训练的错题或人工审核题ref；所有错题ref和人工审核题ref至少进入一道练习，case_refs可来自该模块的case_refs或manual_review_targets中的ref；对人工审核题必须参考其原题、正确思路和参考答案编写同类但不同题的变式练习，不得照抄原题或只挂ref。
 3. q 自行写完整题干，不写题号；英语题干、选项和答案用规范英文；语文不出现错字，古诗默写须核对原文。
 4. lines 取0至4：选择/填空0，解答/翻译/写话1至4，表示预留书写行数。
 5. 每题 answer 必须明确（开放题给示例），explanation 写思路或评分要点；答案、解析和题目一致；不要Markdown。
 """
 
 AUDIT_PROMPT = """
-你是独立的小学语文/英语教材审校员。逐项独立作答并核对题干、答案、解析、错因和规则，只报告明确的事实错误：答案错、字形/拼写/语法错、搭配不成立、古诗文原文错误、选项矛盾、题干条件不足、错因与答案不一致。解析中的因果/承接理由必须写完整并点出具体词句依据；出现空泛半句理由（如只写“水里承接塘水”而没有说明“清如明镜”对应“倒映蓝天白云”）也算解析不合格。不因风格偏好拒绝。只返回JSON：
+你是独立的小学语文/英语教材审校员。逐项独立作答并核对题干、答案、解析、错因和规则，只报告明确的事实错误：答案错、字形/拼写/语法错、搭配不成立、古诗文原文错误、选项矛盾、题干条件不足、错因与答案不一致。知识卡和练习题项目必须检查 covered_errors 中每条错题是否被规则、例题或题目实际训练；仅罗列ref不算覆盖，练习与错题方法无关、漏讲或错归类时拒绝该项目。解析中的因果/承接理由必须写完整并点出具体词句依据；出现空泛半句理由（如只写“水里承接塘水”而没有说明“清如明镜”对应“倒映蓝天白云”）也算解析不合格。不因风格偏好拒绝。只返回JSON：
 {"checked":["全部已审项目id"],"rejected":[{"id":"不合格项目id","reason":"一句话说明"}]}
 必须检查全部项目，正确项目不放进rejected。
 """
@@ -296,6 +318,21 @@ def _strip_spurious_hint(stem: str, original: str | None, answer: str, correctio
 
 def _is_listening(question: Any) -> bool:
     return is_listening_question(question)
+
+
+def _diagnosis_contradicts_wrong_status(diagnosis: str, uncertainty: str = "") -> bool:
+    text = re.sub(r"\s+", "", f"{diagnosis} {uncertainty}")
+    if not text:
+        return False
+    claims_answer_correct = bool(re.search(
+        r"(?:学生答案|作答|所选答案|答案|选项)[^。；\n]{0,12}(?:其实|本身|实际|本来|也|是)*正确",
+        text,
+    ))
+    flags_doubt = bool(re.search(
+        r"卷面(?:判错|批错)|判错[^。；\n]{0,12}(?:需|应)|需(?:要)?核对|需看原图|无法确定|不能确定|存在争议|有争议|作为错题|列为错题",
+        text,
+    ))
+    return claims_answer_correct and flags_doubt
 
 
 def _correction_conflicts(answer: str, correction: str) -> bool:
@@ -524,8 +561,11 @@ def _text_recheck_case(gateway: ModelGateway, task: dict, question: Any,
 
 def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
                      experience_store=None) -> tuple[list, list[LanguageCase]]:
-    recognized = exclude_english_listening(recognized, task["subject"])
+    if not task.get("_manual_review_document"):
+        recognized = exclude_english_listening(recognized, task["subject"])
     questions = _merge_continuation_questions(collect_questions(recognized))
+    if task.get("_manual_review_document"):
+        return questions, _review_manual_document_cases(gateway, task, questions)
     apply_approved_language_reviews(task, questions, recognized)
     resolve_text_contexts(questions)
     if not questions:
@@ -793,6 +833,233 @@ def review_language(gateway: ModelGateway, task: dict, recognized: list[dict],
     return questions, cases
 
 
+def _review_manual_document_cases(gateway, task, questions):
+    document = task["_manual_review_document"]
+    index_only = bool(document.get("index_only"))
+
+    def txt(value) -> str:
+        return str(value).strip() if value is not None else ""
+
+    def normalize_number(value) -> str:
+        return re.sub(r"\s+", "", str(value)).replace("（", "(").replace("）", ")")
+
+    def trailing_number(value) -> str:
+        cleaned = normalize_number(value)
+        match = re.search(r"(\d+(?:\(\d+\))?)$", cleaned)
+        return match.group(1) if match else cleaned
+
+    def step_list(value) -> list[str]:
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+        return []
+
+    records: dict[tuple[str, str], dict] = {}
+    record_order: list[tuple[str, str]] = []
+    by_image: dict[str, list[tuple[tuple[str, str], dict]]] = defaultdict(list)
+    for image_set in document.get("images", []):
+        default_hash = str(image_set.get("image_hash") or "")
+        for item in image_set.get("questions", []):
+            if not isinstance(item, dict):
+                continue
+            raw_number = item.get("question_id") or item.get("number") or ""
+            normalized_number = normalize_number(raw_number)
+            hashes = item.get("image_hashes")
+            if not isinstance(hashes, list) or not hashes:
+                hashes = [default_hash]
+            for image_hash in hashes:
+                image_hash = str(image_hash)
+                key = (image_hash, normalized_number)
+                if key not in records:
+                    records[key] = item
+                    record_order.append(key)
+                by_image[image_hash].append((key, item))
+
+    application_logger.info(
+        "%s人工核查文档复核开始：模式=%s，文档题目数=%s，识别题目数=%s，文档=%s",
+        task.get("subject") or "语言", "仅错题序号" if index_only else "完整人工记录",
+        len({id(records[key]) for key in record_order}), len(questions), document.get("source", "人工核查文档"),
+    )
+    cases_raw: dict[str, dict[str, Any]] = {}
+    missing_by_image: dict[str, list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
+    matched_items: set[int] = set()
+    matched_raw: dict[str, dict[str, Any]] = {}
+
+    # Pass 1: exact question id/ref matches first, so trailing-number fallback
+    # can never steal a record already matched to another question.
+    for question in questions:
+        normalized_number = normalize_number(question.number)
+        key = (question.image_hash, normalized_number)
+        raw = records.get(key)
+        if raw is not None and id(raw) not in matched_items:
+            matched_items.add(id(raw))
+            matched_raw[question.ref] = raw
+
+    # Pass 2: only for still-unmatched questions, use a unique trailing number
+    # among records that have not been claimed yet.
+    for question in questions:
+        if question.ref in matched_raw:
+            continue
+        normalized_number = normalize_number(question.number)
+        suffix = trailing_number(normalized_number)
+        candidates = [
+            candidate_item
+            for candidate_key, candidate_item in by_image.get(question.image_hash, [])
+            if id(candidate_item) not in matched_items
+            and trailing_number(candidate_key[1]) == suffix
+        ]
+        unique_candidates: list[dict[str, Any]] = []
+        seen_candidate_ids: set[int] = set()
+        for item in candidates:
+            if id(item) in seen_candidate_ids:
+                continue
+            seen_candidate_ids.add(id(item))
+            unique_candidates.append(item)
+        if len(unique_candidates) == 1:
+            raw = unique_candidates[0]
+            matched_items.add(id(raw))
+            matched_raw[question.ref] = raw
+        elif len(unique_candidates) > 1:
+            raise ValueError(f"人工核查题匹配到多个识别题目：{question.image} / {question.number}")
+        elif not index_only:
+            raise ValueError(f"人工核查题无法唯一匹配：{question.image} / {question.number}")
+
+    for question in questions:
+        raw = matched_raw.get(question.ref)
+        if raw is None:
+            continue
+        metadata = raw.get("human_review") if isinstance(raw.get("human_review"), dict) else {}
+        case_data = {**raw, **metadata}
+        source_label = str(case_data.get("source_label") or question.source)
+        question.question = str(raw.get("question_text") or raw.get("question") or question.question or "")
+        question.student_answer = str(raw.get("student_answer_raw") or raw.get("student_answer") or question.student_answer or "")
+        question.section = source_label
+        question.teacher_mark = "incorrect"
+        question.marking_evidence = str(case_data.get("marking_evidence") or "人工核查文档明确列为错题。")
+        question.human_review = {**case_data, "status": "incorrect", "question": question.question, "student_answer": question.student_answer, "source_label": source_label, "source": document.get("source", "人工核查文档")}
+        raw_case = {"ref": question.ref, "answer": str(case_data.get("answer") or case_data.get("correct_answer") or ""), "topic": str(case_data.get("topic") or ""), "topic_inferred": bool(raw.get("topic_inferred")), "diagnosis": str(case_data.get("diagnosis") or case_data.get("analysis") or ""), "steps": step_list(case_data.get("steps")), "check": str(case_data.get("check") or "")}
+        cases_raw[question.ref] = raw_case
+        if (not raw_case["answer"] or not raw_case["topic"] or raw_case["topic_inferred"] or not raw_case["diagnosis"] or not raw_case["steps"] or not raw_case["check"]):
+            missing_by_image[question.image].append((question, raw_case))
+    if index_only:
+        seen_ids: set[int] = set()
+        missing_records: list[dict] = []
+        for key in record_order:
+            item = records[key]
+            if id(item) in matched_items or id(item) in seen_ids:
+                continue
+            seen_ids.add(id(item))
+            missing_records.append(item)
+        if missing_records:
+            labels: list[str] = []
+            for item in missing_records:
+                label = txt(item.get("question_id") or item.get("section_title") or item.get("number"))
+                if label and label not in labels:
+                    labels.append(label)
+            raise ValueError("人工核查文档列出的错题序号未在识别题目中找到：" + "、".join(labels))
+
+    for image_name, rows in missing_by_image.items():
+        try:
+            response = gateway.generate_json(
+                gateway.routing.review or gateway.routing.material,
+                MANUAL_DOCUMENT_EXPLANATION_PROMPT,
+                {
+                    "subject": task["subject"],
+                    "grade": task.get("grade") or "小学",
+                    "questions": [
+                        {
+                            **raw_case,
+                            "question": question.question,
+                            "student_answer": question.student_answer,
+                            "source": getattr(question, "source", ""),
+                        }
+                        for question, raw_case in rows
+                    ],
+                },
+                image_path=Path(task["source_folder"]) / image_name,
+            )
+        except Exception as exc:
+            application_logger.warning("人工核查讲解补全失败：图片=%s，原因=%s", image_name, exc)
+            continue
+        response_cases = response.get("cases") if isinstance(response, dict) else None
+        by_ref: dict[str, dict] = {}
+        if isinstance(response_cases, list):
+            for item in response_cases:
+                if not isinstance(item, dict):
+                    continue
+                ref = txt(item.get("ref"))
+                if ref:
+                    by_ref[ref] = item
+        for question, raw_case in rows:
+            item = by_ref.get(question.ref)
+            if item is None:
+                continue
+            if not raw_case["answer"]:
+                raw_case["answer"] = txt(item.get("answer")) or raw_case["answer"]
+            if raw_case["topic_inferred"] or not raw_case["topic"]:
+                raw_case["topic"] = txt(item.get("topic")) or raw_case["topic"]
+                raw_case["topic_inferred"] = False
+            if not raw_case["diagnosis"]:
+                raw_case["diagnosis"] = txt(item.get("diagnosis") or item.get("analysis"))
+            if not raw_case["steps"]:
+                raw_case["steps"] = step_list(item.get("steps"))
+            if not raw_case["check"]:
+                raw_case["check"] = txt(item.get("check"))
+
+    cases: list[LanguageCase] = []
+    for question in questions:
+        raw_case = cases_raw.get(question.ref)
+        if raw_case is None:
+            if not index_only:
+                raise ValueError(f"人工核查题无法唯一匹配：{question.image} / {question.number}")
+            label = "人工核查文档未列为错题"
+            question.teacher_mark = "correct"
+            question.marking_evidence = "人工核查文档仅标注错题序号，本题未列为错题。"
+            question.human_review = {
+                "status": "correct",
+                "question": question.question,
+                "student_answer": question.student_answer,
+                "answer": question.student_answer or "",
+                "source_label": f"{question.image}·{question.number}",
+                "source": document.get("source", "人工核查文档"),
+                "marking_evidence": "人工核查文档未列为错题，按正确作答保留。",
+            }
+            case = LanguageCase(
+                question, "", label, label, question.question, question.student_answer or "",
+                "correct", label, question.student_answer or "",
+                "人工核查文档未列为错题，按正确作答保留。", [], "", "人工核查文档未列为错题",
+                "correct", "", "", True,
+            )
+            case.id = f"{question.ref}-1"
+            cases.append(case)
+            continue
+        topic = raw_case["topic"] or "综合"
+        answer = raw_case["answer"] or "请结合原题与人工核查结果核对。"
+        diagnosis = raw_case["diagnosis"] or "人工核查文档列为错题，需结合原题重新梳理步骤。"
+        steps = raw_case["steps"] or ["重新审题", "独立解答", "核对关键步骤"]
+        check = raw_case["check"] or "回代检验答案。"
+        question.human_review = {
+            **(question.human_review or {}),
+            "status": "incorrect",
+            "question": question.question,
+            "student_answer": question.student_answer,
+            "answer": answer,
+            "diagnosis": diagnosis,
+            "steps": steps,
+            "check": check,
+        }
+        case = LanguageCase(
+            question, "", topic, topic, question.question, question.student_answer,
+            "incorrect", topic, answer, diagnosis,
+            [str(step) for step in steps if str(step).strip()], check,
+            "人工核查文档列为错题", "incorrect", "", "", True,
+        )
+        case.id = f"{question.ref}-1"
+        cases.append(case)
+    return cases
+
+
 def question_records(task: dict, questions: list, cases: list[LanguageCase]) -> list[QuestionResult]:
     by_ref = defaultdict(list)
     for case in cases:
@@ -825,7 +1092,7 @@ def question_records(task: dict, questions: list, cases: list[LanguageCase]) -> 
                 teacher_correction_status="clear" if (
                     approved.get("teacher_correction") if approved else case and case.correction) else "none",
                 independent_retry_answer=None,
-                correct_answer=approved["answer"] if approved else (
+                correct_answer=approved.get("answer") if approved else (
                     case.answer or None if case and case.status in {"correct", "incorrect"} else None),
                 answer_status=safe_status, evidence_status=evidence,
                 knowledge_point_id=f"lang-{topic_id}" if topic_id else None,
@@ -862,21 +1129,46 @@ def _call_audit(gateway: ModelGateway, task: dict, items: list[dict], *,
         if quality else (gateway.routing.audit or gateway.routing.practice or gateway.routing.material)
     )
     batch_size = batch_size or (6 if quality else 30)
+    chain = escalation_models(gateway, route, "audit" if quality else "practice")
     merged: dict[str, str] = {}
     for start in range(0, len(items), batch_size):
         chunk = items[start:start + batch_size]
-        response = gateway.generate_json(
-            route, AUDIT_PROMPT,
-            {"subject": task["subject"], "grade": task.get("grade") or "小学", "items": chunk},
-        )
         expected = {item["id"] for item in chunk}
-        checked = set(lines(response.get("checked")))
-        if checked != expected:
-            raise ValueError("独立审校未返回完整的项目清单")
-        merged.update({
-            text(x.get("id")): text(x.get("reason")) or "答案或表述需核对。"
-            for x in objects(response.get("rejected")) if text(x.get("id")) in expected
-        })
+        last_error: Exception | None = None
+        chunk_done = False
+        for candidate_index, candidate_model in enumerate(chain):
+            try:
+                response = gateway.generate_json(
+                    candidate_model, AUDIT_PROMPT,
+                    {"subject": task["subject"], "grade": task.get("grade") or "小学", "items": chunk},
+                )
+                if not isinstance(response, dict):
+                    raise ValueError("独立审校返回非JSON对象")
+                checked = set(lines(response.get("checked")))
+                if checked != expected:
+                    missing = sorted(expected - checked)
+                    extra = sorted(checked - expected)
+                    raise ValueError(
+                        "独立审校未返回完整的项目清单"
+                        + (f"（漏项：{', '.join(missing[:6])}）" if missing else "")
+                        + (f"（多余项：{', '.join(extra[:4])}）" if extra else "")
+                    )
+                merged.update({
+                    text(x.get("id")): text(x.get("reason")) or "答案或表述需核对。"
+                    for x in objects(response.get("rejected")) if text(x.get("id")) in expected
+                })
+                chunk_done = True
+                break
+            except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+                last_error = exc
+                if candidate_index + 1 < len(chain):
+                    next_model = chain[candidate_index + 1]
+                    application_logger.warning(
+                        "独立审校未通过或调用失败，升级模型重试：%s -> %s，原因=%s",
+                        candidate_model, next_model, exc,
+                    )
+        if not chunk_done:
+            raise last_error or ValueError("独立审校未完成")
     return merged
 
 
@@ -901,7 +1193,7 @@ def _normalise_module(module: dict) -> dict | None:
                 "q": clean(item.get("q"), 500), "hint": clean(item.get("hint"), 500),
                 "a": clean(item.get("a"), 500),
             })
-    if not title or len(bullets) < 2 or not examples:
+    if not title or len(bullets) < 2 or len(examples) < 2:
         return None
     table = None
     raw_table = module.get("table")
@@ -912,7 +1204,35 @@ def _normalise_module(module: dict) -> dict | None:
             body = [r + [""] * (len(headers) - len(r)) for r in body if len(r) <= len(headers) and any(r)]
             if 2 <= len(body) <= 6:
                 table = {"headers": headers, "rows": body}
-    return {"title": title, "idea": clean(module.get("idea"), 180), "bullets": bullets, "table": table, "examples": examples}
+    refs = list(dict.fromkeys(clean(ref, 100) for ref in module.get("refs", []) if clean(ref, 100))) if isinstance(module.get("refs"), list) else []
+    coverage = []
+    for item in objects(module.get("case_coverage")):
+        ref = clean(item.get("ref"), 100)
+        topic = clean(item.get("topic"), 100)
+        method = clean(item.get("method"), 300)
+        if ref and topic and method:
+            coverage.append({"ref": ref, "topic": topic, "method": method})
+    return {"title": title, "idea": clean(module.get("idea"), 180), "bullets": bullets, "table": table,
+            "examples": examples, "refs": refs, "case_coverage": coverage}
+
+
+def _shared_title_phrase(left: str, right: str) -> int:
+    previous = [0] * (len(right) + 1)
+    longest = 0
+    for char in left:
+        current = [0]
+        for index, other in enumerate(right, 1):
+            size = previous[index - 1] + 1 if char == other else 0
+            current.append(size)
+            longest = max(longest, size)
+        previous = current
+    return longest
+
+
+def _near_duplicate_module(left: str, right: str) -> bool:
+    clean_title = lambda value: re.sub(r"[\s·：:，,。；;、（）()]+", "", value)
+    a, b = clean_title(left), clean_title(right)
+    return a == b or SequenceMatcher(None, a, b).ratio() >= 0.74 or _shared_title_phrase(a, b) >= 4
 
 
 def compile_language_pipeline(
@@ -922,14 +1242,8 @@ def compile_language_pipeline(
     try:
         return _compile_language_pipeline(gateway, task, recognized, failures, experience_store)
     except (ModelGatewayError, ValueError) as exc:
-        application_logger.warning("%s精讲未能发布，保留原题转人工讲解：%s", task["subject"], exc)
-        recognized = exclude_english_listening(recognized, task["subject"])
-        questions = _merge_continuation_questions(collect_questions(recognized))
-        apply_approved_language_reviews(task, questions, recognized)
-        resolve_text_contexts(questions)
-        for q in questions:
-            q.human_review = q.human_review or {}
-        return question_records(task, questions, []), manual_only_material(task, questions, [])
+        application_logger.error("%s完整教材未能编完，任务需重试：%s", task["subject"], exc)
+        raise
 
 
 def _compile_language_pipeline(
@@ -939,27 +1253,44 @@ def _compile_language_pipeline(
     """Review + compile in one entry so a task pays for review only once."""
     subject = task["subject"]
     grade = task.get("grade") or "小学"
-    recognized = exclude_english_listening(recognized, subject)
+    if not task.get("_manual_review_document"):
+        recognized = exclude_english_listening(recognized, subject)
     questions, cases = review_language(
         gateway, task, recognized, experience_store=experience_store,
     )
+    reclassified = []
+    for case in cases:
+        if case.status != "incorrect":
+            continue
+        if _diagnosis_contradicts_wrong_status(case.diagnosis, case.uncertainty):
+            reclassified.append(case.id or case.headline or case.stem[:24])
+            case.status = "uncertain"
+            note = "独立复核发现答案/错因与错题结论矛盾，转人工复核。"
+            case.uncertainty = f"{case.uncertainty}；{note}" if case.uncertainty else note
+    if reclassified:
+        application_logger.warning(
+            "%s复核发现以下错题答案/错因自相矛盾，已转人工复核不写入确定错题：%s",
+            subject, ", ".join(reclassified),
+        )
     records = question_records(task, questions, cases)
     confirmed = [c for c in cases if c.status in {"correct", "incorrect"} and not c.conflict]
     wrong_cases = [c for c in confirmed if c.status == "incorrect" and not c.conflict]
     correct_cases = [c for c in confirmed if c.status == "correct" and not c.conflict]
     if not confirmed or not wrong_cases:
-        for c in cases:
-            c.audit_status = "not_selected"
-        return question_records(task, questions, cases), manual_only_material(task, questions, cases)
+        if not questions:
+            return question_records(task, questions, cases), manual_only_material(task, questions, cases)
+        raise ValueError("没有确认错题，无法生成完整的学科辅导教材")
+    manual_document = bool(task.get("_manual_review_document"))
     full_set = len(recognized) >= 3 and len(confirmed) >= 5
     run = gateway.routing.material
-    module_count = 4 if full_set else 2
+    module_count_max = max(1, len(wrong_cases))
     error_min = min(len(wrong_cases), 2 if full_set else 1)
-    shortlist = sorted(confirmed, key=lambda c: (0 if c.status == "incorrect" and not c.conflict else 1, 0 if c.status == "incorrect" else 1))[:14]
+    ordered_confirmed = sorted(confirmed, key=lambda c: (0 if c.status == "incorrect" and not c.conflict else 1, 0 if c.status == "incorrect" else 1))
+    shortlist = ordered_confirmed
     application_logger.info(
         "%s教材内容编写开始：确认案例=%s条（错题=%s，正确=%s），模式=%s，知识卡=%s个",
         subject, len(confirmed), len(wrong_cases), len(correct_cases),
-        "完整版" if full_set else "精简版", module_count,
+        "完整版" if full_set else "精简版", module_count_max,
     )
     base_context = {
         "subject": subject, "grade": grade, "date": task.get("source_date"),
@@ -970,16 +1301,46 @@ def _compile_language_pipeline(
     core: dict = {}
     core_error = ""
     application_logger.info("%s学习概况与教学建议生成开始", subject)
-    for attempt in range(2):
+
+    def _valid_core(candidate: Any) -> bool:
+        if not isinstance(candidate, dict) or not clean(candidate.get("overview")):
+            return False
+        if len([item for item in objects(candidate.get("weak_points")) if clean(item.get("point"))]) < 2:
+            return False
+        if len(clean_list(candidate.get("goals"), 6, 200)) < 2:
+            return False
+        if len([row for row in candidate.get("study_rounds", []) if isinstance(row, list) and len(row) >= 2]) < 2:
+            return False
+        if len(clean_list(candidate.get("parent_checklist"), 8, 240)) < 2:
+            return False
+        return bool(objects(candidate.get("errors")) or isinstance(candidate.get("case_order"), list))
+
+    for attempt in range(6):
+        core_route = model_for_attempt(gateway, run, "material", attempt, attempts_per_model=2)
+        if core_route != run:
+            application_logger.warning(
+                "%s学习概况生成模型升级：第%s/6次，%s -> %s", subject, attempt + 1, run, core_route,
+            )
         if attempt:
             application_logger.warning("%s学习概况第%s稿结构不完整，正在重试", subject, attempt)
-        candidate = gateway.generate_json(run, CORE_PROMPT, {**base_context, "validation_feedback": core_error})
-        if isinstance(candidate, dict) and clean(candidate.get("overview")):
+        try:
+            candidate = gateway.generate_json(
+                core_route, CORE_PROMPT, {**base_context, "validation_feedback": core_error},
+            )
+        except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+            core_error = f"模型调用失败：{exc}"
+            application_logger.warning(
+                "%s学习概况生成调用失败，将升级模型重试：第%s/6次，模型=%s，原因=%s",
+                subject, attempt + 1, core_route, exc,
+            )
+            continue
+        if _valid_core(candidate):
             core = candidate
             break
-        core_error = "上一稿缺少overview或JSON结构不完整，请严格按结构返回。"
+        core_error = "上一稿缺少overview/weak_points/goals/study_rounds/parent_checklist或JSON结构不完整，请严格按结构返回。"
+        application_logger.warning("%s学习概况质量校验未通过：第%s/6次", subject, attempt + 1)
     if not core:
-        raise ValueError("学习概况与教学建议生成失败：模型未返回有效结构")
+        raise ValueError(f"学习概况未通过质量校验：{core_error}")
     application_logger.info("%s学习概况与教学建议生成完成", subject)
     wrong_by_ref = {c.id: c for c in shortlist if c.status == "incorrect"}
     correct_refs = {c.id for c in shortlist if c.status == "correct" and not c.conflict}
@@ -990,23 +1351,17 @@ def _compile_language_pipeline(
         if ref in correct_refs and clean(item.get("text")):
             strengths.append({"ref": ref, "title": clean(item.get("title"), 24) or "本周闪光点",
                               "text": clean(item.get("text"), 220)})
-    if not strengths:
-        for case in shortlist[:4]:
-            if case.id in correct_refs:
-                strengths.append({"ref": case.id, "title": clean(case.topic, 22) or "掌握较稳",
-                                  "text": f"{case.source}：{clean(case.diagnosis or '作答思路清楚，结论正确。', 150)}"})
     strengths = strengths[:5]
     radar = []
     for item in objects(core.get("weak_points")):
         if clean(item.get("point")):
             radar.append({"point": clean(item.get("point"), 22), "evidence": clean(item.get("evidence"), 140),
                           "reason": clean(item.get("reason"), 140), "action": clean(item.get("action"), 120)})
-    if len(radar) < 3:
-        radar = [{"point": clean(c.topic, 22) or "典型卡点", "evidence": clean(c.diagnosis, 120),
-                  "reason": "本步的依据或表达还不够稳。", "action": "重做错题并说明判断依据。"} for c in wrong_cases[:5]]
+    if len(radar) < 2:
+        raise ValueError("学习概况未通过质量校验：薄弱点不足")
     goals = clean_list(core.get("goals"), 6, 200)
-    if len(goals) < 3:
-        goals = [f"能独立重做「{row['point']}」类题，并说出自己的判断依据。" for row in radar[:4]]
+    if len(goals) < 2:
+        raise ValueError("学习概况未通过质量校验：学习目标不足")
     error_meta = {}
     for item in objects(core.get("errors")):
         ref = clean(item.get("ref"))
@@ -1025,33 +1380,16 @@ def _compile_language_pipeline(
     for case in wrong_cases:
         if case.id not in order:
             order.append(case.id)
-    chosen_refs = order[: (9 if full_set else 5)]
+    chosen_refs = order
     if len(chosen_refs) < error_min:
         raise ValueError("可精讲的典型错题不足，无法生成完整教材")
 
-    # ---------- modules with one retry on shape ----------
-    module_prompt_context = {**base_context, "weak_points": radar, "requested_modules": module_count}
-    modules: list[dict] = []
-    module_error = ""
-    application_logger.info("%s知识梳理模块生成开始：目标=%s个", subject, module_count)
-    for attempt in range(2):
-        if attempt:
-            application_logger.warning("%s知识梳理模块第%s稿数量不足，正在重试", subject, attempt)
-        response = gateway.generate_json(run, MODULES_PROMPT, {**module_prompt_context, "validation_feedback": module_error})
-        modules = [
-            m for raw in objects(response.get("modules"))
-            if not (subject == "英语" and is_listening_question({"question_text": str(raw)}))
-            if (m := _normalise_module(raw))
-        ]
-        if len(modules) >= (3 if full_set else 2):
-            break
-        module_error = f"上一稿只有 {len(modules)} 个合格模块，请补足 {module_count} 个模块，每个含4条bullet、对比表、2道例题。"
-    if len(modules) < 2:
-        raise ValueError("知识梳理模块未通过结构校验，无法生成讲义")
-    modules = modules[:module_count]
-    application_logger.info("%s知识梳理模块生成完成：合格=%s个", subject, len(modules))
+    # ---------- modules + independent audit (strict, with model escalation) ----------
+    required_case_refs = {case.id for case in wrong_cases}
+    module_prompt_context = {**base_context, "weak_points": radar, "requested_modules_max": module_count_max,
+                             "required_case_refs": sorted(required_case_refs)}
+    dropped_ref_ids: set[str] = set()
 
-    # ---------- audit errors + module examples ----------
     def build_error_items() -> list[dict]:
         return [{
             "id": f"错题{index:02d}", "ref": ref, "question": wrong_by_ref[ref].stem,
@@ -1059,7 +1397,7 @@ def _compile_language_pipeline(
             "human_review": wrong_by_ref[ref].question.human_review or None,
             "diagnosis": wrong_by_ref[ref].diagnosis, "steps": wrong_by_ref[ref].steps,
             "check": wrong_by_ref[ref].check,
-        } for index, ref in enumerate(chosen_refs, 1)]
+        } for index, ref in enumerate(chosen_refs, 1) if ref not in dropped_ref_ids]
 
     def build_example_items() -> list[dict]:
         items = []
@@ -1071,30 +1409,453 @@ def _compile_language_pipeline(
                 })
         return items
 
-    error_items = build_error_items()
-    example_items = build_example_items()
+    def build_module_items() -> list[dict]:
+        return [{
+            "id": f"知识卡{index}", "title": module["title"], "rules": module["bullets"],
+            "examples": [{"question": ex["q"], "answer": ex["a"], "explanation": ex["hint"]}
+                         for ex in module["examples"]],
+            "covered_errors": [{"ref": ref, "topic": wrong_by_ref[ref].topic,
+                                "question": wrong_by_ref[ref].stem,
+                                "diagnosis": wrong_by_ref[ref].diagnosis}
+                               for ref in module.get("refs", []) if ref in wrong_by_ref],
+        } for index, module in enumerate(modules, 1)]
+
+    modules: list[dict] = []
+    repair_targets: list[dict] = []
+    module_feedback = ""
     rejected: dict[str, str] = {}
-    audit_note = ""
-    application_logger.info(
-        "%s错题与方法卡独立审校开始：错题=%s项，例题=%s项",
-        subject, len(error_items), len(example_items),
-    )
-    try:
-        rejected = _call_audit(gateway, task, error_items + example_items)
-    except (ModelGatewayError, ValueError) as exc:
-        application_logger.warning("%s独立审校未完成，采用结构与证据校验：%s", subject, exc)
-        rejected = {item["id"]: "独立审校未完成，转人工讲解"
-                    for item in error_items + example_items}
+    audit_passed = False
+    audit_failure = ""
+    error_repair_attempts: Counter = Counter()
+    dropped_reasons: dict[str, str] = {}
+    modules_ready = False
+    errors_audited_clean = False
+    max_module_attempts = 10
+
+    def refresh_active_context() -> None:
+        nonlocal required_case_refs
+        active_ids = {ref for ref in chosen_refs if ref not in dropped_ref_ids}
+        required_case_refs = active_ids
+        module_prompt_context["confirmed_cases"] = [
+            case.model_data() for case in shortlist
+            if case.id not in dropped_ref_ids
+            and case.status in {"correct", "incorrect"} and not case.conflict
+        ]
+        module_prompt_context["required_case_refs"] = sorted(active_ids)
+
+    def apply_error_repairs(response: Any) -> set[str]:
+        repaired: set[str] = set()
+        if not isinstance(response, dict):
+            return repaired
+        for raw in objects(response.get("errors")):
+            item_id = text(raw.get("id"))
+            matched = next(
+                ((index, ref) for index, ref in enumerate(chosen_refs, 1)
+                 if f"错题{index:02d}" == item_id),
+                None,
+            )
+            if not matched or matched[1] in dropped_ref_ids:
+                continue
+            ref = matched[1]
+            case = wrong_by_ref[ref]
+            answer = text(raw.get("answer"))
+            diagnosis = text(raw.get("diagnosis"))
+            steps = lines(raw.get("steps"))
+            check = text(raw.get("check"))
+            if not (answer and diagnosis and steps):
+                continue
+            approved = case.question.human_review
+            if approved and not human_answer_matches(answer, approved):
+                application_logger.warning("解析修订不得改变人工确认答案：题号=%s", case.question.number)
+                continue
+            case.answer = answer
+            case.diagnosis = diagnosis
+            case.steps = steps
+            if check:
+                case.check = check
+            meta = error_meta.get(ref)
+            if meta:
+                meta["tag"] = f"{case.source}｜{case.topic or subject}｜{clean(case.diagnosis, 54)}"
+            repaired.add(item_id)
+        return repaired
+
+    refresh_active_context()
+    application_logger.info("%s知识梳理模块生成开始：错题=%s，允许归并后最多=%s个", subject, len(wrong_cases), module_count_max)
+    for attempt in range(max_module_attempts):
+        module_route = model_for_attempt(gateway, run, "material", attempt, attempts_per_model=2)
+        if module_route != run:
+            application_logger.warning(
+                "%s知识梳理模块生成模型升级：第%s/%s次，%s -> %s",
+                subject, attempt + 1, max_module_attempts, run, module_route,
+            )
+        refresh_active_context()
+        active_refs = [ref for ref in chosen_refs if ref not in dropped_ref_ids]
+        active_ref_set = set(active_refs)
+        if len(active_refs) < error_min:
+            raise ValueError("错题精讲未通过教材审校，可精讲错题不足，任务需重试")
+        if repair_targets:
+            target_payload = [{
+                "title": target["title"],
+                "refs": [ref for ref in target["refs"] if ref in active_ref_set],
+                "current_module": target["module"],
+                "rejection_reasons": target["reasons"],
+            } for target in repair_targets]
+            reviewed_refs = {ref for target in repair_targets for ref in target.get("refs", [])}
+            reviewed_cases = [
+                case.model_data() for case in shortlist
+                if case.id in reviewed_refs and case.id not in dropped_ref_ids
+            ]
+            application_logger.info(
+                "%s知识模块定向返修开始：第%s/%s次，模型=%s，待修模块=%s",
+                subject, attempt + 1, max_module_attempts, module_route,
+                "；".join(f"{t['title']}（{ ', '.join(t['rejection_reasons'])[:160] }）" for t in target_payload)[:600],
+            )
+            try:
+                response = gateway.generate_json(module_route, REPAIR_LANGUAGE_MODULES_PROMPT, {
+                    "subject": subject, "grade": grade,
+                    "modules_to_repair": target_payload,
+                    "reviewed_cases": reviewed_cases,
+                    "validation_feedback": module_feedback,
+                    "required_case_refs": sorted(active_refs),
+                    "requested_modules_max": module_count_max,
+                })
+            except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+                module_feedback = f"定向返修模型调用失败：{exc}"
+                application_logger.warning(
+                    "%s知识模块定向返修调用失败，将升级模型重试：第%s/%s次，模型=%s，原因=%s",
+                    subject, attempt + 1, max_module_attempts, module_route, exc,
+                )
+                continue
+            if not isinstance(response, dict):
+                module_feedback = "定向返修返回非JSON对象，请返回与待修复title一致的完整模块。"
+                continue
+            raw_modules = [
+                m for raw in objects(response.get("modules"))
+                if not (subject == "英语" and is_listening_question({"question_text": str(raw)}))
+                if (m := _normalise_module(raw))
+            ]
+            merged_modules = list(modules)
+            accepted_titles: set[str] = set()
+            for candidate in raw_modules:
+                target = next((t for t in repair_targets if t["title"] == candidate["title"]), None)
+                if target is None:
+                    close = [t for t in repair_targets if _near_duplicate_module(candidate["title"], t["title"])]
+                    if len(close) == 1:
+                        target = close[0]
+                        candidate["title"] = target["title"]
+                if target is None:
+                    application_logger.warning("%s定向返修返回未列入待修清单的模块，已忽略：%s", subject, candidate["title"])
+                    continue
+                target_refs = [ref for ref in target.get("refs", []) if ref in active_ref_set]
+                missing_target_refs = [ref for ref in target_refs if ref not in set(candidate["refs"])]
+                if missing_target_refs:
+                    application_logger.warning(
+                        "%s定向返修模块未保留目标refs：%s，漏掉=%s",
+                        subject, candidate["title"], ", ".join(missing_target_refs),
+                    )
+                    continue
+                candidate["refs"] = list(dict.fromkeys([*target_refs, *[r for r in candidate["refs"] if r in active_ref_set]]))
+                existing_index = next(
+                    (i for i, item in enumerate(merged_modules) if item["title"] == candidate["title"]), None,
+                )
+                if existing_index is not None:
+                    merged_modules[existing_index] = candidate
+                else:
+                    merged_modules.append(candidate)
+                accepted_titles.add(candidate["title"])
+            if not accepted_titles:
+                module_feedback = (
+                    "定向返修未返回可用的匹配模块；必须原样保留每个待修模块title和全部refs，并逐条修正退回原因。"
+                    + ("上一轮校验提示：" + module_feedback if module_feedback else "")
+                )
+                continue
+            modules = merged_modules
+            modules_ready = True
+        elif modules_ready:
+            application_logger.info(
+                "%s复用已生成知识模块，继续独立审校：第%s/%s次",
+                subject, attempt + 1, max_module_attempts,
+            )
+        else:
+            if attempt:
+                application_logger.warning("%s知识梳理模块第%s稿未通过，正在重试", subject, attempt)
+            try:
+                response = gateway.generate_json(
+                    module_route, MODULES_PROMPT, {**module_prompt_context, "validation_feedback": module_feedback},
+                )
+            except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+                module_feedback = f"模型调用失败：{exc}"
+                application_logger.warning(
+                    "%s知识梳理模块生成调用失败，将升级模型重试：第%s/%s次，模型=%s，原因=%s",
+                    subject, attempt + 1, max_module_attempts, module_route, exc,
+                )
+                continue
+            if not isinstance(response, dict):
+                module_feedback = "模型返回非JSON对象，请按结构重新返回全部知识模块。"
+                continue
+            modules = [
+                m for raw in objects(response.get("modules"))
+                if not (subject == "英语" and is_listening_question({"question_text": str(raw)}))
+                if (m := _normalise_module(raw))
+            ]
+            if modules:
+                merged: list[dict] = []
+                for module in modules:
+                    duplicate = next((item for item in merged
+                                      if _near_duplicate_module(module["title"], item["title"])), None)
+                    if duplicate is None:
+                        merged.append(module)
+                        continue
+                    duplicate["refs"] = list(dict.fromkeys([*duplicate["refs"], *module["refs"]]))
+                    duplicate["case_coverage"] = [*duplicate["case_coverage"], *module["case_coverage"]]
+                    duplicate["bullets"] = list(dict.fromkeys([*duplicate["bullets"], *module["bullets"]]))[:8]
+                    duplicate["examples"] = [*duplicate["examples"], *module["examples"]]
+                    application_logger.info(
+                        "%s合并相近知识主题：%s → %s，例题=%s",
+                        subject, module["title"], duplicate["title"], len(duplicate["examples"]),
+                    )
+                modules = merged
+        if not modules:
+            modules_ready = False
+            module_feedback = "上一稿没有合格知识模块。每个模块需有标题、至少2条规则和2道有效例题，并覆盖全部错题。"
+            continue
+        for module in modules:
+            module["refs"] = list(dict.fromkeys(
+                ref for ref in module.get("refs", []) if ref in active_ref_set
+            ))
+            module["case_coverage"] = [item for item in module.get("case_coverage", [])
+                                       if item.get("ref") in set(module["refs"])]
+        modules = [module for module in modules if module.get("refs")]
+        if not modules:
+            modules_ready = False
+            continue
+        covered = {ref for module in modules for ref in module.get("refs", [])}
+        missing = sorted(active_refs and (active_ref_set - covered))
+        missing_descriptions = sorted({ref for module in modules for ref in module.get("refs", [])
+                                       if ref not in {item["ref"] for item in module.get("case_coverage", [])
+                                                      if item.get("method") and item.get("topic")}})
+        too_many = len(modules) > module_count_max
+        if too_many or missing or missing_descriptions:
+            reasons = []
+            if too_many:
+                reasons.append(f"模块数{len(modules)}超过上限{module_count_max}")
+            if missing:
+                reasons.append("漏掉错题ref：" + ", ".join(missing))
+            if missing_descriptions:
+                reasons.append("case_coverage缺少topic或method：" + ", ".join(missing_descriptions))
+            module_feedback = "上一稿知识映射未通过。" + "；".join(reasons)
+            modules_ready = False
+            application_logger.warning(
+                "%s知识梳理模块校验未通过：第%s/%s次，%s",
+                subject, attempt + 1, max_module_attempts, module_feedback,
+            )
+            continue
+        modules_ready = True
+        for module in modules:
+            refs = set(module.get("refs", []))
+            module["case_diagnoses"] = [
+                {"ref": case.id, "topic": case.topic, "diagnosis": case.diagnosis}
+                for case in wrong_cases if case.id in refs and case.id not in dropped_ref_ids
+            ]
+        error_items = build_error_items()
+        example_items = build_example_items()
+        audit_items = ([] if errors_audited_clean else error_items) + example_items + build_module_items()
+        application_logger.info(
+            "%s错题与方法卡独立审校开始：第%s/%s次，错题=%s项，例题=%s项",
+            subject, attempt + 1, max_module_attempts,
+            len(audit_items) - len(example_items) - len(modules), len(example_items),
+        )
+        try:
+            current_rejected = _call_audit(gateway, task, audit_items)
+        except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+            audit_failure = f"独立审校调用失败：{exc}"
+            module_feedback = "上一轮独立审校调用失败，请重新返回完整知识模块以供独立审校。"
+            application_logger.warning(
+                "%s独立审校调用失败，不发布未经审校内容，将升级模型重试：第%s/%s次，原因=%s",
+                subject, attempt + 1, max_module_attempts, exc,
+            )
+            continue
+        if current_rejected:
+            application_logger.warning(
+                "%s审校退回明细：%s", subject,
+                "；".join(f"{k}:{v}" for k, v in list(current_rejected.items())[:10]),
+            )
+        rejected_errors = {k: v for k, v in current_rejected.items() if k.startswith("错题")}
+        if rejected_errors:
+            error_payload = []
+            for index, ref in enumerate(chosen_refs, 1):
+                item_id = f"错题{index:02d}"
+                if item_id not in rejected_errors or ref in dropped_ref_ids:
+                    continue
+                case = wrong_by_ref[ref]
+                error_payload.append({
+                    "id": item_id, "ref": ref, "question": case.stem,
+                    "context": getattr(case.question, "context", "") or None,
+                    "student_answer": case.original,
+                    "student_edit": getattr(case.question, "student_edit", "") or None,
+                    "teacher_correction": case.correction or None,
+                    "current_answer": case.answer, "current_diagnosis": case.diagnosis,
+                    "current_steps": case.steps, "current_check": case.check,
+                    "audit_reason": rejected_errors[item_id],
+                    "human_review": case.question.human_review or None,
+                })
+            repaired_ids: set[str] = set()
+            try:
+                repair_response = gateway.generate_json(
+                    module_route, REPAIR_PROMPT,
+                    {"subject": subject, "grade": grade, "errors": error_payload, "examples": []},
+                )
+                repaired_ids = apply_error_repairs(repair_response)
+            except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+                application_logger.warning(
+                    "%s错题解析现场返修调用失败，将升级重试：%s", subject, exc,
+                )
+            remaining_rejected = dict(rejected_errors)
+            if repaired_ids:
+                rebuilt = [item for item in build_error_items() if item["id"] in repaired_ids]
+                try:
+                    re_rejected = _call_audit(gateway, task, rebuilt)
+                except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+                    audit_failure = f"错题修订复审调用失败：{exc}"
+                    module_feedback = "错题修订后的独立复审调用失败，将升级模型重试。"
+                    application_logger.warning(
+                        "%s错题修订后复审失败，将升级模型重试：%s", subject, exc,
+                    )
+                    continue
+                for item_id in repaired_ids:
+                    remaining_rejected.pop(item_id, None)
+                for item_id, reason in re_rejected.items():
+                    if item_id in repaired_ids:
+                        remaining_rejected[item_id] = reason
+                application_logger.info(
+                    "%s审校退回错题现场修订完成：修订=%s项，复审仍退回=%s项",
+                    subject, len(repaired_ids), len(re_rejected),
+                )
+            if not remaining_rejected:
+                errors_audited_clean = True
+                refresh_active_context()
+                for module in modules:
+                    refs = set(module.get("refs", []))
+                    module["case_diagnoses"] = [
+                        {"ref": case.id, "topic": case.topic, "diagnosis": case.diagnosis}
+                        for case in wrong_cases if case.id in refs and case.id not in dropped_ref_ids
+                    ]
+                repair_targets = []
+                modules_ready = True
+                module_feedback = "独立审校退回的错题解析已修订并通过复审，请重新审校知识卡与例题。"
+                continue
+            rejected_errors = remaining_rejected
+            dropped_any = False
+            dropped_now: set[str] = set()
+            for item_id, reason in rejected_errors.items():
+                matched = next(
+                    ((index, ref) for index, ref in enumerate(chosen_refs, 1)
+                     if f"错题{index:02d}" == item_id),
+                    None,
+                )
+                if not matched:
+                    continue
+                ref = matched[1]
+                error_repair_attempts[item_id] += 1
+                if error_repair_attempts[item_id] >= 2:
+                    case = wrong_by_ref[ref]
+                    case.status = "uncertain"
+                    case.uncertainty = "独立审校指出该题答案或错因存在矛盾，无法可靠精讲，已转人工复核。"
+                    dropped_ref_ids.add(ref)
+                    dropped_reasons[item_id] = reason
+                    dropped_any = True
+                    dropped_now.add(item_id)
+                    application_logger.warning(
+                        "%s错题%s经两轮返修仍被审校退回，转入人工复核不再写入确定错题：%s",
+                        subject, item_id, reason,
+                    )
+            if dropped_any:
+                rejected_errors = {k: v for k, v in rejected_errors.items() if k not in dropped_now}
+                refresh_active_context()
+                for module in modules:
+                    module["refs"] = list(dict.fromkeys(
+                        ref for ref in module.get("refs", []) if ref not in dropped_ref_ids
+                    ))
+                    module["case_coverage"] = [
+                        item for item in module.get("case_coverage", [])
+                        if item.get("ref") in set(module["refs"])
+                    ]
+                modules = [module for module in modules if module.get("refs")]
+                repair_targets = []
+                modules_ready = bool(modules)
+                if not rejected_errors:
+                    errors_audited_clean = True
+                module_feedback = "部分错题无法可靠精讲已转人工复核，请依据剩余确认错题继续审校或补齐知识模块。"
+                continue
+            module_feedback = "错题解析被审校退回且修订结果仍不合格，将升级模型重试：" + "；".join(
+                f"{k}:{v}" for k, v in list(rejected_errors.items())[:4]
+            )
+            continue
+        if not errors_audited_clean:
+            errors_audited_clean = True
+        bad_module_indexes: set[int] = set()
+        bad_reasons_by_index: dict[int, list[str]] = {}
+        for key, reason in current_rejected.items():
+            match = re.match(r"知识卡(\d+)", key)
+            if match:
+                index = int(match.group(1))
+                bad_module_indexes.add(index)
+                bad_reasons_by_index.setdefault(index, []).append(f"{key}：{reason}")
+                continue
+            match = re.match(r"例题(\d+)\.\d+", key)
+            if match:
+                index = int(match.group(1))
+                bad_module_indexes.add(index)
+                bad_reasons_by_index.setdefault(index, []).append(f"{key}：{reason}")
+        if bad_module_indexes:
+            new_targets = []
+            for index in sorted(bad_module_indexes):
+                if not (1 <= index <= len(modules)):
+                    continue
+                module = modules[index - 1]
+                new_targets.append({
+                    "title": module["title"],
+                    "refs": list(module.get("refs", [])),
+                    "module": module,
+                    "reasons": bad_reasons_by_index.get(index, ["知识卡或例题需修正。"]),
+                })
+            modules = [module for i, module in enumerate(modules, 1) if i not in bad_module_indexes]
+            repair_targets = new_targets
+            module_feedback = "上一稿知识卡/例题被独立审校退回，请逐条修正：" + "；".join(
+                reason for index in sorted(bad_reasons_by_index) for reason in bad_reasons_by_index[index]
+            )[:1200]
+            application_logger.warning(
+                "%s知识卡/例题审校退回 %s 个模块，将定向返修：%s",
+                subject, len(new_targets), module_feedback[:600],
+            )
+            continue
+        rejected = {}
+        repair_targets = []
+        audit_passed = True
+        break
+    if not audit_passed:
+        raise ValueError(f"知识模块未通过教材审校：{audit_failure or module_feedback or '未取得合格知识模块'}")
+    if dropped_reasons:
+        rejected.update(dropped_reasons)
+    module_count = len(modules)
+    application_logger.info("%s知识梳理模块生成完成：合格=%s个", subject, len(modules))
     if rejected:
         application_logger.warning("%s审校退回 %s 项：%s", subject, len(rejected), "；".join(f"{k}:{v}" for k, v in list(rejected.items())[:5]))
     else:
         application_logger.info("%s错题与方法卡独立审校完成：无退回项", subject)
 
-    # 审校退回的答案/解析先尝试由模型修订并复审，避免因为唯一错题解析不稳直接任务失败。
+    # 审校退回的答案/解析先尝试由模型修订并复审，失败时按模型链升级重试。
     if rejected:
-        repair_route = gateway.routing.material
-        for repair_round in range(1, 3):
-            rejected_errors = {k: v for k, v in rejected.items() if k.startswith("错题")}
+        for repair_round in range(1, 7):
+            repair_route = model_for_attempt(gateway, run, "material", repair_round - 1, attempts_per_model=2)
+            if repair_route != run:
+                application_logger.warning(
+                    "%s解析修订模型升级：第%s/6轮，%s -> %s", subject, repair_round, run, repair_route,
+                )
+            rejected_errors = {
+                k: v for k, v in rejected.items()
+                if k.startswith("错题") and k not in dropped_reasons
+            }
             rejected_examples = {k: v for k, v in rejected.items() if k.startswith("例题")}
             if not rejected_errors and not rejected_examples:
                 break
@@ -1134,9 +1895,11 @@ def _compile_language_pipeline(
                     {"subject": subject, "grade": grade,
                      "errors": error_payload, "examples": example_payload},
                 )
-            except Exception as exc:
-                application_logger.warning("%s解析修订第%s轮未完成，保留原审校退回项：%s", subject, repair_round, exc)
-                break
+            except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+                application_logger.warning(
+                    "%s解析修订第%s轮调用失败，将升级模型重试：%s", subject, repair_round, exc,
+                )
+                continue
             repaired_ids: set[str] = set()
             for raw in objects(response.get("errors")):
                 item_id = text(raw.get("id"))
@@ -1190,18 +1953,16 @@ def _compile_language_pipeline(
                 example["a"] = a
                 repaired_ids.add(item_id)
             if not repaired_ids:
-                application_logger.warning("%s解析修订第%s轮未返回可应用的修订项", subject, repair_round)
-                break
+                application_logger.warning(
+                    "%s解析修订第%s轮未返回可应用的修订项，将升级模型重试", subject, repair_round,
+                )
+                continue
             application_logger.info("%s解析修订第%s轮完成：修订=%s项", subject, repair_round, len(repaired_ids))
             rebuilt = [
                 item for item in build_error_items() + build_example_items()
                 if item["id"] in repaired_ids
             ]
-            try:
-                re_rejected = _call_audit(gateway, task, rebuilt)
-            except Exception as exc:
-                application_logger.warning("%s解析修订复审未完成，保留原审校退回项：%s", subject, exc)
-                break
+            re_rejected = _call_audit(gateway, task, rebuilt)
             previous_rejected = dict(rejected)
             rejected = {k: v for k, v in rejected.items() if k not in repaired_ids}
             rejected.update(re_rejected)
@@ -1238,7 +1999,8 @@ def _compile_language_pipeline(
         if not rejected:
             application_logger.info("%s错题与方法卡独立审校完成：无退回项", subject)
 
-    # drop rejected errors, keep enough
+    # drop rejected errors to manual review; rejected knowledge cards/examples
+    # must already have been repaired or regenerated through model escalation.
     kept_refs = []
     for index, ref in enumerate(chosen_refs, 1):
         if f"错题{index:02d}" in rejected:
@@ -1247,49 +2009,121 @@ def _compile_language_pipeline(
             continue
         kept_refs.append(ref)
     if not kept_refs:
-        for c in cases:
-            c.audit_status = "rejected" if c.status == "incorrect" else "not_selected"
-        return question_records(task, questions, cases), manual_only_material(task, questions, cases)
+        raise ValueError("错题精讲未通过教材审校，任务需重试")
+    kept_set = set(kept_refs)
+    for mi, module in enumerate(modules, 1):
+        module["refs"] = [ref for ref in module.get("refs", []) if ref in kept_set]
+        module["examples"] = [
+            ex for ei, ex in enumerate(module["examples"], 1) if f"例题{mi}.{ei}" not in rejected
+        ]
+        refs = set(module["refs"])
+        module["case_diagnoses"] = [
+            {"ref": case.id, "topic": case.topic, "diagnosis": case.diagnosis}
+            for case in wrong_cases if case.id in refs
+        ]
+    modules = [module for module in modules if module.get("refs")]
+    if not modules:
+        raise ValueError("错题知识点映射在审校后不完整：" + ", ".join(sorted(kept_set)))
+    incomplete_examples = [
+        module["title"] for module in modules if len(module.get("examples", [])) < 2
+    ]
+    if incomplete_examples:
+        raise ValueError(
+            "知识卡例题未通过教材审校，需补足两道有效例题：" + ", ".join(incomplete_examples)
+        )
+    mapped_kept = {ref for module in modules for ref in module.get("refs", [])}
+    if not kept_set.issubset(mapped_kept):
+        missing = sorted(kept_set - mapped_kept)
+        raise ValueError("错题知识点映射在审校后不完整：" + ", ".join(missing))
     application_logger.info(
         "%s证据汇总：题目=%s，复核案例=%s，确认错题=%s，正确=%s，精讲=%s，知识卡=%s",
         subject, len(questions), len(cases), len(wrong_cases), len(correct_cases), len(kept_refs), len(modules),
     )
     chosen_cases = [wrong_by_ref[ref] for ref in kept_refs]
-    # remove rejected examples
-    for mi, module in enumerate(modules, 1):
-        module["examples"] = [ex for ei, ex in enumerate(module["examples"], 1) if f"例题{mi}.{ei}" not in rejected]
-    modules = [m for m in modules if m["examples"]]
-    if len(modules) < 2:
-        for c in cases:
-            c.audit_status = "unavailable"
-        return question_records(task, questions, cases), manual_only_material(task, questions, cases)
+    module_count = len(modules)
+    mapped_after_audit = {ref for module in modules for ref in module.get("refs", [])}
+    if not set(kept_refs).issubset(mapped_after_audit):
+        raise ValueError("例题审校后知识卡不再覆盖全部错题")
 
     # ---------- practice: generate missing, validate, audit, one repair loop ----------
-    requested = dict(zip(LEVELS, (8, 6, 4) if full_set else (4, 3, 2)))
-    minimum = dict(zip(LEVELS, (5, 3, 2) if full_set else (3, 2, 1)))
+    requested = dict(zip(LEVELS, (8, 6, max(4, len(kept_refs) - 14)) if full_set else
+                         (4, 3, max(2, len(kept_refs) - 7))))
+    minimum = dict(zip(LEVELS, (5, 3, min(2, requested["挑战"])) if full_set else
+                       (3, 2, min(1, requested["挑战"]))))
     practice_route = gateway.routing.practice or gateway.routing.material
     module_context = [{"module": i, "title": m["title"], "rules": m["bullets"],
+                       "case_refs": m.get("refs", []), "case_diagnoses": m.get("case_diagnoses", []),
                        "examples": [{"q": ex["q"], "a": ex["a"]} for ex in m["examples"]]}
                       for i, m in enumerate(modules, 1)]
     collected: dict[str, list[dict]] = {level: [] for level in LEVELS}
+    manual_review_cases = [
+        case for case in cases
+        if case.id not in kept_set
+        and (case.status in {"uncertain", "unanswered"} or case.status == "incorrect")
+    ]
+    manual_review_targets = [{
+        "ref": case.id,
+        "topic": case.topic or "",
+        "question": case.stem,
+        "student_answer": case.original,
+        "answer": case.answer,
+        "diagnosis": case.diagnosis or getattr(case, "uncertainty", ""),
+        "steps": [str(step) for step in (case.steps or []) if str(step).strip()],
+        "check": case.check,
+        "source": case.source,
+        "status": case.status,
+    } for case in manual_review_cases]
+    manual_review_refs = {case.id for case in manual_review_cases}
+    required_case_refs = set(kept_refs) | manual_review_refs
+    practice_targets = {**wrong_by_ref, **{case.id: case for case in manual_review_cases}}
+    if manual_review_targets:
+        application_logger.info(
+            "%s人工审核题目纳入分层练习：%s道，refs=%s",
+            subject, len(manual_review_targets), ", ".join(sorted(manual_review_refs)),
+        )
     seen = {_norm(x["q"]) for m in module_context for x in m["examples"]}
+    seen.update(_norm(target["question"]) for target in manual_review_targets if target["question"])
     practice_feedback = ""
     audit_feedback = ""
-    for attempt in range(2):
+    for attempt in range(10):
         missing = {level: requested[level] - len(collected[level]) for level in LEVELS}
-        if not any(missing.values()):
+        covered_modules = {item.get("module") for rows in collected.values() for item in rows}
+        all_modules_covered = set(range(1, len(modules) + 1)).issubset(covered_modules)
+        covered_case_refs = {ref for rows in collected.values() for item in rows for ref in item.get("case_refs", [])}
+        missing_case_refs = required_case_refs - covered_case_refs
+        if not any(missing.values()) and all_modules_covered and not missing_case_refs:
             break
+        attempt_route = model_for_attempt(gateway, practice_route, "practice", attempt, attempts_per_model=2)
+        if attempt_route != practice_route:
+            application_logger.warning(
+                "%s分层练习生成模型升级：第%s/10稿，%s -> %s",
+                subject, attempt + 1, practice_route, attempt_route,
+            )
         application_logger.info(
-            "%s分层练习生成开始：第%s稿，当前已有=%s，仍缺=%s",
-            subject, attempt + 1, {k: len(v) for k, v in collected.items()}, missing,
+            "%s分层练习生成开始：第%s稿，模型=%s，当前已有=%s，仍缺=%s",
+            subject, attempt + 1, attempt_route, {k: len(v) for k, v in collected.items()}, missing,
         )
         payload = {
             "subject": subject, "grade": grade, "modules": module_context,
             "requested_counts": requested, "missing_counts": missing,
-            "avoid_questions": [item["q"] for level in LEVELS for item in collected[level]],
-            "validation_feedback": "；".join(x for x in (practice_feedback, audit_feedback) if x),
+            "avoid_questions": [item["q"] for level in LEVELS for item in collected[level]]
+            + [target["question"] for target in manual_review_targets if target["question"]],
+            "manual_review_targets": manual_review_targets,
+            "validation_feedback": "；".join(x for x in (practice_feedback, audit_feedback,
+                                                            ("尚未训练错题/人工审核题refs：" + ", ".join(sorted(missing_case_refs))) if missing_case_refs else "") if x),
         }
-        response = gateway.generate_json(practice_route, PRACTICE_PROMPT, payload)
+        try:
+            response = gateway.generate_json(attempt_route, PRACTICE_PROMPT, payload)
+        except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+            application_logger.warning(
+                "%s分层练习生成调用失败，将升级模型重试：第%s/10稿，模型=%s，原因=%s",
+                subject, attempt + 1, attempt_route, exc,
+            )
+            practice_feedback = "上一稿生成调用失败，请按原结构重新返回缺题。"
+            continue
+        if not isinstance(response, dict) or not response:
+            practice_feedback = "上一稿模型返回空结果或非JSON对象，请按原结构重新返回缺题。"
+            continue
         candidates: list[tuple[str, int, int, dict]] = []
         candidate_ids = []
         for level in LEVELS:
@@ -1303,9 +2137,17 @@ def _compile_language_pipeline(
                 for item_index, item in enumerate(objects(sec.get("items")), 1):
                     q = clean(item.get("q"), 600)
                     answer = clean(item.get("answer"), 600)
+                    module_id = item.get("module")
                     if subject == "英语" and is_listening_question({
                         "section_title": heading, "question_text": q,
                     }):
+                        continue
+                    if type(module_id) is not int or not 1 <= module_id <= len(modules):
+                        continue
+                    case_refs = list(dict.fromkeys(clean(ref, 100) for ref in item.get("case_refs", [])
+                                                   if clean(ref, 100))) if isinstance(item.get("case_refs"), list) else []
+                    allowed_case_refs = set(module_context[module_id - 1]["case_refs"]) | manual_review_refs
+                    if not case_refs or not set(case_refs).issubset(allowed_case_refs):
                         continue
                     if not q or not answer or _norm(q) in seen:
                         continue
@@ -1314,6 +2156,8 @@ def _compile_language_pipeline(
                     entry = {
                         "heading": heading, "q": q, "lines": lines_n, "answer": answer,
                         "explanation": clean(item.get("explanation"), 360),
+                        "module": module_id if type(module_id) is int else None,
+                        "case_refs": case_refs,
                     }
                     candidates.append((level, section_counter, item_index, entry))
                     candidate_ids.append(f"{level}-{len(candidates)}")
@@ -1322,13 +2166,25 @@ def _compile_language_pipeline(
             continue
         audit_items = [{
             "id": cid, "question": entry["q"], "answer": entry["answer"], "explanation": entry["explanation"],
+            "covered_errors": [{"ref": ref, "question": practice_targets[ref].stem,
+                                "diagnosis": practice_targets[ref].diagnosis or getattr(practice_targets[ref], "uncertainty", "")}
+                               for ref in entry.get("case_refs", []) if ref in practice_targets],
         } for cid, (_, _, _, entry) in zip(candidate_ids, candidates)]
         application_logger.info("%s分层练习独立审校开始：候选题目=%s道", subject, len(audit_items))
         try:
             bad = _call_audit(gateway, task, audit_items, quality=False)
-        except (ModelGatewayError, ValueError) as exc:
-            application_logger.warning("%s分层练习独立审校未完成，采用结构与去重校验：%s", subject, exc)
-            bad = {}
+        except (ModelGatewayError, RuntimeError, OSError, TimeoutError, ValueError) as exc:
+            audit_feedback = f"上一稿独立审校调用失败，不采用未经审校题目，请重新生成缺题：{exc}"
+            application_logger.warning(
+                "%s分层练习独立审校调用失败，不发布未经审校内容，将升级模型重试：第%s/10稿，原因=%s",
+                subject, attempt + 1, exc,
+            )
+            continue
+        if bad:
+            application_logger.warning(
+                "%s分层练习审校退回详情：%s", subject,
+                "；".join(f"{k}:{v}" for k, v in list(bad.items())[:8]),
+            )
         application_logger.info(
             "%s分层练习第%s稿整理完成：审校退回=%s道，当前合格=%s道",
             subject, attempt + 1, len(bad), {k: len(v) for k, v in collected.items()},
@@ -1346,14 +2202,49 @@ def _compile_language_pipeline(
             collected[level].append(entry)
             seen.add(_norm(entry["q"]))
         missing_after = {level: requested[level] - len(collected[level]) for level in LEVELS}
+        if not any(missing_after.values()):
+            covered_modules = {item.get("module") for rows in collected.values() for item in rows}
+            if not set(range(1, len(modules) + 1)).issubset(covered_modules):
+                usage = Counter(item.get("module") for rows in collected.values() for item in rows)
+                all_refs = {ref for rows in collected.values() for item in rows for ref in item.get("case_refs", [])}
+                redundant = next((level for level in reversed(LEVELS)
+                                  if any(usage.get(item.get("module"), 0) > 1
+                                         and set(item.get("case_refs", [])).issubset(
+                                             all_refs - set(item.get("case_refs", [])))
+                                         for item in collected[level])), None)
+                if redundant:
+                    index = next(i for i in range(len(collected[redundant]) - 1, -1, -1)
+                                 if usage.get(collected[redundant][i].get("module"), 0) > 1
+                                 and set(collected[redundant][i].get("case_refs", [])).issubset(
+                                     {ref for rows in collected.values() for item in rows for ref in item.get("case_refs", [])}
+                                     - set(collected[redundant][i].get("case_refs", []))))
+                    collected[redundant].pop(index)
+                    missing_after[redundant] += 1
         if all(count == 0 for count in missing_after.values()):
-            break
-        practice_feedback = f"上稿已有合格题数：{ {k: len(v) for k, v in collected.items()} }；请补足缺题数，避免重复题干，覆盖每个模块。"
+            covered_modules = {item.get("module") for rows in collected.values() for item in rows}
+            if set(range(1, len(modules) + 1)).issubset(covered_modules):
+                break
+        covered_case_refs = {ref for rows in collected.values() for item in rows for ref in item.get("case_refs", [])}
+        missing_case_refs = required_case_refs - covered_case_refs
+        if not any(requested[level] - len(collected[level]) for level in LEVELS) and missing_case_refs:
+            requested["挑战"] += len(missing_case_refs)
+        practice_feedback = (f"上稿已有合格题数：{ {k: len(v) for k, v in collected.items()} }；"
+                             f"尚未训练错题/人工审核题refs：{', '.join(sorted(missing_case_refs)) or '无'}；请补足并覆盖每个模块。")
         if bad:
             audit_feedback = "上次审校退回：" + "；".join(f"{k}:{v}" for k, v in list(bad.items())[:4])
     for level in LEVELS:
-        if len(collected[level]) < minimum[level]:
-            raise ValueError(f"分层练习{level}篇未达到最少题数（已有{len(collected[level])}，至少{minimum[level]}）")
+        if len(collected[level]) != requested[level]:
+            raise ValueError(
+                f"分层练习{level}篇未达到要求题数（已有{len(collected[level])}，要求{requested[level]}），"
+                "且不发布未经审校或模型未真实生成的题目"
+            )
+    covered_modules = {item.get("module") for rows in collected.values() for item in rows}
+    if not set(range(1, len(modules) + 1)).issubset(covered_modules):
+        raise ValueError("知识模块未全部进入分层练习，任务需重试")
+    trained_case_refs = {ref for rows in collected.values() for item in rows for ref in item.get("case_refs", [])}
+    missing_training_refs = sorted(required_case_refs - trained_case_refs)
+    if missing_training_refs:
+        raise ValueError("分层练习未训练以下错题/人工审核题ref：" + ", ".join(missing_training_refs))
     application_logger.info(
         "%s分层练习生成完成：题目数=%s",
         subject, {k: len(v) for k, v in collected.items()},
@@ -1368,12 +2259,15 @@ def _compile_language_pipeline(
         items = collected[level]
         by_section = defaultdict(list)
         for item in items:
-            by_section[item["section_no"]].append(item)
+            bucket = (item.get("module"), item["section_no"])
+            by_section[bucket].append(item)
         sections = []
         answer_items = []
-        for si, sec_no in enumerate(sorted(by_section), 1):
-            group = by_section[sec_no]
+        for si, key in enumerate(sorted(by_section), 1):
+            group = by_section[key]
             heading = group[0]["heading"]
+            module_id = group[0]["module"]
+            heading += f"｜对应知识点：{modules[module_id - 1]['title']}"
             if not re.match(r"^[一二三四五六七八九十]+、", heading):
                 heading = f"{cn_nums[si-1]}、{heading}"
             sections.append({"heading": heading, "items": [{"q": f"{i}. {item['q']}", "lines": item["lines"]} for i, item in enumerate(group, 1)]})
@@ -1423,6 +2317,7 @@ def _compile_language_pipeline(
     for m in modules:
         theme_modules.append({
             "title": clean(read(m["title"]), 50), "idea": clean(read(m["idea"]), 180),
+            "error_refs": [chosen_display[ref] for ref in m.get("refs", []) if ref in chosen_display],
             "bullets": [clean(read(x), 300) for x in m["bullets"]],
             "table": m.get("table"),
             "examples": [{
@@ -1510,6 +2405,7 @@ def _compile_language_pipeline(
         "teacher_correction": case.correction,
     } for card, case in zip(clean_cards, chosen_cases)]
     legacy_modules = [{"title": m["title"], "goal": m["idea"], "rules": m["bullets"],
+                       "error_refs": m.get("error_refs", []),
                        "examples": [{"title": ex["title"], "prompt": ex["q"], "answer": ex["a"], "explanation": ex["hint"]} for ex in m["examples"]]}
                       for m in theme_modules]
     material = finalize_material(

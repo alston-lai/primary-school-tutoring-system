@@ -168,7 +168,7 @@ class M4M5Tests(unittest.TestCase):
         self.assertEqual(settings.status_code, 200)
         data = settings.get_json()["data"]
         self.assertIn("S001", [student["student_id"] for student in data["students"]])
-        self.assertIn("qwen38_luxsan", data["models"])
+        self.assertIn("qwen35_luxsan", data["models"])
         grade = client.put("/api/settings/grades", json={
             "students": [
                 {

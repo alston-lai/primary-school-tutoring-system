@@ -221,6 +221,7 @@ def clean_error_cards(cases: list, meta_by_ref: dict, subject: str) -> list[dict
             "label": label,
             "title": title,
             "tag": tag,
+            "source": case.source,
             "original": case.stem,
             "mine": case.original or "未见清晰作答（待核对原卷）。",
             "diagnosis": case.diagnosis or "这一步需要结合原卷再核对。",
@@ -291,7 +292,33 @@ def build_manual_review(questions: list, cases: list, selected: list) -> list[di
                 "question_ref": question.ref,
                 "source_image": question.image,
             })
-    return items
+            if answer := clean(approved.get("answer"), 500):
+                items[-1]["answer"] = answer
+            if steps := clean_list(approved.get("steps"), 8, 500):
+                items[-1]["steps"] = steps
+            manual_group = clean(approved.get("manual_group"), 100)
+            if not manual_group and case and case.part:
+                manual_group = f"question:{question.ref}"
+            if manual_group:
+                items[-1]["manual_group"] = manual_group
+    grouped = []
+    group_positions = {}
+    for item in items:
+        group = item.get("manual_group")
+        if not group:
+            grouped.append(item)
+            continue
+        key = (item.get("source_image"), group)
+        if key not in group_positions:
+            group_positions[key] = len(grouped)
+            grouped.append(item)
+            continue
+        target = grouped[group_positions[key]]
+        target["original"] = "\n".join(filter(None, [target.get("original"), item.get("original")]))
+        target["mine"] = "\n".join(filter(None, [target.get("mine"), item.get("mine")]))
+        target["answer"] = "\n".join(filter(None, [target.get("answer"), item.get("answer")]))
+        target["steps"] = (target.get("steps") or []) + (item.get("steps") or [])
+    return grouped
 
 
 def attach_manual_source_images(material: MaterialData, task: dict) -> None:
@@ -335,18 +362,18 @@ def manual_only_material(task: dict, questions: list, cases: list) -> MaterialDa
         "theme": theme_for(task.get("grade"), subject),
         "source": "、".join(dict.fromkeys(q.image for q in questions)),
         "preflight": PREFLIGHT.get(subject, ""),
-        "cover": {"title": "作业人工讲解题单",
+        "cover": {"title": "作业人工核查题单",
                   "grade_subject": f"{task.get('grade') or ''} · {subject}",
                   "issue": date_label(task)[1],
-                  "blurb": "本次未取得可发布的精讲，保留题目和卷面答案供人工讲解。"},
-        "overview": {"letter": ["本次仅整理原题和卷面答案，供人工核对与讲解。"]},
+                  "blurb": "本次未取得可发布的错题精讲，保留题目、卷面答案及可用的参考思路供人工核查。"},
+        "overview": {"letter": ["本次保留原题、卷面记录，以及可用的参考答案与正确思路，供人工核查。"]},
         "manual_review": items,
     }
     return MaterialData(
-        title="作业人工讲解题单", student=task.get("student_id") or "",
+        title="作业人工核查题单", student=task.get("student_id") or "",
         grade=task.get("grade") or "小学", subject=subject,
         date_name=task.get("source_date") or "",
-        overview="本次未取得可发布的精讲，仅收录题目和卷面答案。",
+        overview="本次未取得可发布的错题精讲，保留题目及可用的参考答案和思路供人工核查。",
         manual_review=items, premium=premium,
         sources=list(dict.fromkeys(q.image for q in questions)),
     )
@@ -467,6 +494,7 @@ def premium_from_math(
             "title": clean(readable(module.get("title")), 48),
             "idea": clean(readable(module.get("idea") or module.get("goal")), 170),
             "bullets": clean_list([readable(x) for x in module.get("rules", [])], 8, 260),
+            "error_refs": clean_list(module.get("error_refs", []), 24, 24),
             "table": module.get("table") if isinstance(module.get("table"), dict) else None,
             "examples": [
                 {"title": clean(ex.get("title"), 50) or f"针对性例题 {i}", "q": clean(readable(ex.get("prompt")), 500),

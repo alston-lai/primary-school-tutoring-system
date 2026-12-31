@@ -16,7 +16,7 @@ def calculation(expression, result):
     return [{"expression": expression, "kind": "exact", "result": str(result)}]
 
 
-def exercise(left, right):
+def exercise(left, right, *, case_refs=None):
     result = left * right
     return {
         "prompt": f"计算 {left}×{right}，写出过程。",
@@ -24,6 +24,7 @@ def exercise(left, right):
         "explanation": f"乘得 {result}，再用除法检验。",
         "checks": calculation(f"{left}*{right}", result),
         "module": 1,
+        "case_refs": list(case_refs or ["Q001-1"]),
         "work_lines": 2,
     }
 
@@ -78,22 +79,30 @@ class MathMaterialTest(unittest.TestCase):
                 "diagnosis": "十位部分积出错。", "steps": ["207×40=8280", "207×5=1035", "合计9315"],
                 "check": "估算应大于9000。", "checks": calculation("45*207", 9315),
             }
-            review = {"cases": [case, {**case, "ref": "Q002", "student_answer": "9000", "status": "correct"}]}
+            review = {"cases": [case, {**case, "ref": "Q002", "student_answer": "9000", "status": "correct"},
+                                 {**case, "ref": "Q003", "student_answer": None, "status": "uncertain",
+                                  "uncertainty": "缺少清晰作答证据。"}]}
             teaching = {
                 "overview": "这一类题先看部分积的位置。",
-                "modules": [{"title": "部分积对位", "refs": ["Q001-1"], "goal": "会对齐",
+                "modules": [{"title": "部分积对位", "refs": ["Q001-1", "Q002-1", "Q003-1"], "goal": "会对齐",
+                             "case_coverage": [
+                                 {"ref": "Q001-1", "topic": "笔算部分积", "method": "先算个位部分积，再按位对齐十位部分积。"},
+                                 {"ref": "Q002-1", "topic": "笔算部分积", "method": "用估算和逆运算检查部分积结果。"},
+                                 {"ref": "Q003-1", "topic": "笔算部分积", "method": "缺页题先补全证据，再说明判断方法。"},
+                             ],
                              "rules": ["先乘个位", "再乘十位"], "examples": [exercise(32, 44), exercise(14, 99)]}],
                 "case_order": ["Q001-1"], "study_suggestion": "算完估算。",
                 "study_steps": ["当天订正。", "隔天回测。"],
                 "parent_guidance": "陪孩子解释部分积。", "parent_checklist": ["看对位。", "问验算。"],
             }
             practice = {
-                "基础": [exercise(12, n) for n in (17, 18, 19)],
+                "基础": [exercise(12, 17, case_refs=["Q001-1", "Q002-1", "Q003-1"]),
+                         *[exercise(12, n) for n in (18, 19)]],
                 "巩固": [exercise(23, n) for n in (17, 18, 19)],
                 "挑战": [exercise(34, n) for n in (18, 19)],
             }
             invalid = {**practice, "基础": [
-                {**practice["基础"][0], "answer": "999"},
+                {**practice["基础"][0], "answer": "999", "checks": []},
                 *practice["基础"][1:],
             ]}
             drafts = iter([review, teaching, invalid, practice])
@@ -109,16 +118,16 @@ class MathMaterialTest(unittest.TestCase):
             runner = TaskExecutor(db)
             captured = {}
 
-            def fake_generate_pdf(material, output_path, *, publish=None, cancellation=None):
+            def fake_generate_docx(material, output_path, *, publish=None, cancellation=None):
                 captured["material"] = material
-                pdf = Path(output_path)
-                pdf.write_bytes(b"%PDF-1.4\n" + b"0" * 2048 + b"\n%%EOF")
-                return pdf
+                docx = Path(output_path)
+                docx.write_bytes(b"docx fixture")
+                return docx
 
             with (
                 patch.object(runner.gateway, "recognize_image", return_value=recognition),
                 patch.object(runner.gateway, "generate_json", side_effect=mock_model) as generate,
-                patch("src.task_runner.generate_pdf", side_effect=fake_generate_pdf),
+                patch("src.task_runner.generate_docx", side_effect=fake_generate_docx),
             ):
                 runner._run(task_id)
             self.assertEqual(runtime.get_task(task_id)["status"], "completed")
@@ -131,12 +140,13 @@ class MathMaterialTest(unittest.TestCase):
             self.assertEqual(material.wrong_questions[0]["student_answer_raw"], "2115")
             self.assertEqual(material.wrong_questions[0]["correct_answer"], "9315")
             self.assertTrue(material.exercises["基础"])
-            output_pdf = folder / "周末补习教材_四年级_数学_个性化.pdf"
-            self.assertTrue(output_pdf.is_file())
+            output_docx = folder / "周末补习教材_四年级_数学_个性化.docx"
+            self.assertTrue(output_docx.is_file())
             self.assertEqual(
-                [path.name for path in folder.glob("*.docx")],
-                ["周末补习教材_四年级_数学.docx"],
+                sorted(path.name for path in folder.glob("*.docx")),
+                ["周末补习教材_四年级_数学.docx", "周末补习教材_四年级_数学_个性化.docx"],
             )
+            self.assertFalse(list(folder.glob("*.pdf")))
             with db.connect() as conn:
                 rows = conn.execute(
                     "SELECT answer_status, correct_answer, source_image FROM question_records "
@@ -147,6 +157,122 @@ class MathMaterialTest(unittest.TestCase):
                 ("uncertain", None, "卷面.jpg"),
                 ("uncertain", None, "卷面.jpg"),
             ])
+
+    @staticmethod
+    def _two_wrong_cases():
+        questions, cases = [], []
+        specs = [
+            ("一条毛巾的宽约20厘米，面积约8平方分米。", "面积单位实际大小"),
+            ("计算682÷23，商的位数。", "除法试商与商的位数"),
+        ]
+        for index, (stem, topic) in enumerate(specs, 1):
+            question = MathQuestion(
+                f"Q{index:03d}", "卷面.jpg", "h", index, str(index), stem,
+                "错答", "clear", "", [], teacher_mark="incorrect",
+            )
+            case = parse_case({
+                "status": "incorrect", "student_answer": "错答", "question": stem,
+                "topic": topic, "answer": "28", "diagnosis": "错误原因",
+                "steps": ["步骤一"], "check": "检查方法", "teacher_mark": "incorrect",
+            }, question, image_reviewed=True)
+            case.id = f"Q{index:03d}-1"
+            questions.append(question)
+            cases.append(case)
+        return questions, cases
+
+    def test_all_models_fail_without_publishing_template(self):
+        from src.math_material import compile_math_material
+        from src.model_config import ModelConfigStore
+
+        routing = ModelConfigStore().load()[2]
+
+        class UnavailableGateway:
+            def __init__(self):
+                self.routing = routing
+                self.models = []
+
+            def generate_json(self, model, *args, **kwargs):
+                self.models.append(model)
+                raise RuntimeError("model down")
+
+        questions, cases = self._two_wrong_cases()
+        task = {"task_id": "task-fail", "student_id": "S001", "grade": "四年级",
+                "subject": "数学", "source_date": "12 月 29 日", "textbook_snapshot": None}
+        gateway = UnavailableGateway()
+        with self.assertRaisesRegex(ValueError, "未通过完整性校验"):
+            compile_math_material(gateway, task, [], [], questions, cases)
+        self.assertEqual(gateway.models, [
+            routing.material, routing.material,
+            routing.material_fallback, routing.material_fallback,
+            routing.last_resort, routing.last_resort,
+            routing.last_resort, routing.last_resort,
+            routing.last_resort, routing.last_resort,
+        ])
+
+    def test_invalid_content_escalates_from_free_models_to_paid_fallback(self):
+        from src.math_material import compile_math_material
+        from src.model_config import ModelConfigStore
+
+        routing = ModelConfigStore().load()[2]
+
+        class QualityGateway:
+            def __init__(self):
+                self.routing = routing
+                self.teaching_models = []
+
+            def generate_json(self, model, instructions, data, *, image_path=None):
+                if "items" in data:
+                    return {"checked": [item["id"] for item in data["items"]], "rejected": []}
+                if "requested_counts" in data:
+                    result = {}
+                    number = 100
+                    for level, count in data["requested_counts"].items():
+                        rows = []
+                        for _ in range(count):
+                            result_value = number * 11
+                            rows.append({
+                                "prompt": f"计算 {number}×11，写出过程。",
+                                "answer": str(result_value),
+                                "explanation": f"按乘法计算得 {result_value}。",
+                                "checks": calculation(f"{number}*11", result_value),
+                                "module": 1, "case_refs": ["Q001-1", "Q002-1"], "work_lines": 2,
+                            })
+                            number += 1
+                        result[level] = rows
+                    return result
+                self.teaching_models.append(model)
+                if model != routing.last_resort:
+                    return {}
+                return {
+                    "overview": "先辨认单位与运算关系，再按步骤检查。",
+                    "modules": [{
+                        "title": "单位与除法综合", "refs": ["Q001-1", "Q002-1"], "goal": "会检查",
+                        "case_coverage": [
+                            {"ref": "Q001-1", "topic": "面积单位实际大小",
+                             "method": "先看物体长度与面积单位是否匹配，再列式计算。"},
+                            {"ref": "Q002-1", "topic": "除法试商与商的位数",
+                             "method": "先估商的位数，再逐位试商并验算。"},
+                        ],
+                        "rules": ["先估后算", "验算核对"],
+                        "examples": [exercise(32, 44), exercise(14, 99)],
+                    }],
+                    "case_order": ["Q001-1", "Q002-1"], "study_suggestion": "算完估算并验算。",
+                    "study_steps": ["当天订正。", "隔天回测。"],
+                    "parent_guidance": "陪孩子解释每一步依据。", "parent_checklist": ["看步骤。", "问验算。"],
+                }
+
+        questions, cases = self._two_wrong_cases()
+        task = {"task_id": "task-escalate", "student_id": "S001", "grade": "四年级",
+                "subject": "数学", "source_date": "12 月 29 日", "textbook_snapshot": None}
+        gateway = QualityGateway()
+        material = compile_math_material(gateway, task, [], [], questions, cases)
+        self.assertEqual(gateway.teaching_models, [
+            routing.material, routing.material,
+            routing.material_fallback, routing.material_fallback,
+            routing.last_resort,
+        ])
+        self.assertEqual(len(material.knowledge_modules), 1)
+        self.assertEqual(set(material.exercises), {"基础", "巩固", "挑战"})
 
     def test_no_questions_fails_without_publishing_template(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -198,6 +324,15 @@ class MathMaterialTest(unittest.TestCase):
         self.assertEqual(example_problem(item, allow_qualitative=True), "")
         numeric = {**item, "answer": "28张", "checks": []}
         self.assertEqual(example_problem(numeric, allow_qualitative=True), "缺checks")
+
+    def test_near_duplicate_knowledge_card_titles_are_detected(self):
+        from src.math_material import duplicate_module_title
+
+        accepted = {"面积单位与长方形应用", "除法试商与商不变规律"}
+        self.assertEqual(duplicate_module_title("面积单位与长方形面积", accepted), "面积单位与长方形应用")
+        self.assertEqual(duplicate_module_title("面积单位与四周垂下", accepted), "面积单位与长方形应用")
+        self.assertEqual(duplicate_module_title("除法试商与商不变", accepted), "除法试商与商不变规律")
+        self.assertIsNone(duplicate_module_title("积的位数与估算比较", accepted))
 
     def test_math_review_uses_fast_review_route_and_reports_batch_progress(self):
         from types import SimpleNamespace

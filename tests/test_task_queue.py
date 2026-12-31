@@ -53,9 +53,9 @@ class TaskQueueTest(unittest.TestCase):
                 second_started.set()
             return {"parsed": {"questions": []}}
 
-        def fake_generate_pdf(material, output_path, *, publish=None, cancellation=None):
+        def fake_generate_docx(material, output_path, *, publish=None, cancellation=None):
             output = Path(output_path)
-            output.write_bytes(b"%PDF-1.4\n" + b"0" * 2048 + b"\n%%EOF")
+            output.write_bytes(b"docx fixture")
             return output
 
         real_archive = archiving.archive_task_source
@@ -69,7 +69,7 @@ class TaskQueueTest(unittest.TestCase):
         executor = TaskExecutor(self.db, workspace_root=self.root)
         with (
             patch.object(executor.gateway, "recognize_image", side_effect=recognize),
-            patch("src.task_runner.generate_pdf", side_effect=fake_generate_pdf),
+            patch("src.task_runner.generate_docx", side_effect=fake_generate_docx),
             patch("src.task_runner.archive_task_source", side_effect=blocking_archive),
         ):
             self.assertTrue(executor.submit(first))
@@ -112,9 +112,9 @@ class TaskQueueTest(unittest.TestCase):
         def recognize(*_args, **_kwargs):
             return {"parsed": {"questions": []}}
 
-        def fake_generate_pdf(material, output_path, *, publish=None, cancellation=None):
+        def fake_generate_docx(material, output_path, *, publish=None, cancellation=None):
             output = Path(output_path)
-            output.write_bytes(b"%PDF-1.4\n" + b"0" * 2048 + b"\n%%EOF")
+            output.write_bytes(b"docx fixture")
             return output
 
         real_archive = archiving.archive_task_source
@@ -128,7 +128,7 @@ class TaskQueueTest(unittest.TestCase):
         executor = TaskExecutor(self.db, workspace_root=self.root)
         with (
             patch.object(executor.gateway, "recognize_image", side_effect=recognize),
-            patch("src.task_runner.generate_pdf", side_effect=fake_generate_pdf),
+            patch("src.task_runner.generate_docx", side_effect=fake_generate_docx),
             patch("src.task_runner.archive_task_source", side_effect=failing_first_archive),
         ):
             self.assertTrue(executor.submit(first))

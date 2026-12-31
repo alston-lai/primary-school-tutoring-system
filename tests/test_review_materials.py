@@ -153,10 +153,10 @@ class ReviewMaterialTests(unittest.TestCase):
                            student_answer="65°", correct_answer="55°",
                            steps=["三角形内角和 180°", "180−65−60=55°"])
 
-    def _fake_pdf(self, material, output_path, **kwargs):
-        pdf = Path(output_path)
-        pdf.write_bytes(b"%PDF-1.4\n" + b"0" * 2048 + b"\n%%EOF")
-        return pdf
+    def _fake_docx(self, material, output_path, **kwargs):
+        docx = Path(output_path)
+        docx.write_bytes(b"docx fixture")
+        return docx
 
     def test_snapshot_cutoff_and_knowledge_point_statistics(self):
         review = ReviewRuntime(self.db)
@@ -199,12 +199,12 @@ class ReviewMaterialTests(unittest.TestCase):
         self.assertTrue(premium["answers"])
 
     def test_review_api_generates_lists_downloads_and_regenerates(self):
-        def fake_pdf(material, output_path, **kwargs):
-            return self._fake_pdf(material, output_path, **kwargs)
+        def fake_docx(material, output_path, **kwargs):
+            return self._fake_docx(material, output_path, **kwargs)
 
         with (
             patch("src.webapp.HOMEWORK_WORKSPACE_ROOT", self.root),
-            patch("src.review_material.generate_pdf", side_effect=fake_pdf),
+            patch("src.review_material.generate_docx", side_effect=fake_docx),
         ):
             app = create_app(self.db)
             app.config["TESTING"] = True
@@ -221,13 +221,13 @@ class ReviewMaterialTests(unittest.TestCase):
             self.assertEqual(data["status"], "completed")
             self.assertEqual(data["source_task_count"], 3)
             self.assertEqual(data["source_question_count"], 9)
-            self.assertTrue(data["can_download_pdf"])
-            self.assertNotIn("can_download_docx", data)
+            self.assertTrue(data["can_download_docx"])
+            self.assertFalse(data["can_download_pdf"])
             review_id = data["review_task_id"]
             output_dir = self.root / "已完成" / "四年级" / "数学" / "复习资料"
-            pdf_path = next(output_dir.glob("*.pdf"))
-            self.assertTrue(pdf_path.is_file())
-            self.assertFalse(list(output_dir.glob("*.docx")))
+            docx_path = next(output_dir.glob("*.docx"))
+            self.assertTrue(docx_path.is_file())
+            self.assertFalse(list(output_dir.glob("*.pdf")))
             self.assertFalse(list(output_dir.glob(".premium-*.html")))
             preview = self.root / "preview.html"
             premium_html.render(build_review_material(self.db, review_id).premium, preview)
@@ -241,13 +241,13 @@ class ReviewMaterialTests(unittest.TestCase):
 
             listed = client.get("/api/reviews").get_json()["data"]
             self.assertEqual([item["review_task_id"] for item in listed], [review_id])
-            pdf_response = client.get(f"/api/reviews/{review_id}/pdf")
-            self.assertEqual(pdf_response.status_code, 200)
-            self.assertTrue(pdf_response.data.startswith(b"%PDF-"))
-            pdf_response.close()
             docx_response = client.get(f"/api/reviews/{review_id}/docx")
-            self.assertEqual(docx_response.status_code, 404)
+            self.assertEqual(docx_response.status_code, 200)
+            self.assertEqual(docx_response.data, b"docx fixture")
             docx_response.close()
+            pdf_response = client.get(f"/api/reviews/{review_id}/pdf")
+            self.assertEqual(pdf_response.status_code, 404)
+            pdf_response.close()
 
             reused = client.post("/api/reviews", json={
                 "student_id": "S001", "subject": "数学", "review_type": "midterm",
@@ -272,9 +272,9 @@ class ReviewMaterialTests(unittest.TestCase):
             regen_data = regenerated.get_json()["data"]
             self.assertNotEqual(regen_data["review_task_id"], final_data["review_task_id"])
             self.assertEqual(regen_data["batch_no"], 2)
-            self.assertIn("批2", regen_data["pdf_name"])
-            self.assertTrue(pdf_path.is_file())
-            self.assertTrue(list((self.root / "已完成" / "四年级" / "数学" / "复习资料").glob("*批2.pdf")))
+            self.assertIn("批2", regen_data["docx_name"])
+            self.assertTrue(docx_path.is_file())
+            self.assertTrue(list((self.root / "已完成" / "四年级" / "数学" / "复习资料").glob("*批2.docx")))
 
     def test_review_api_validates_inputs_and_requires_sources(self):
         with patch("src.webapp.HOMEWORK_WORKSPACE_ROOT", self.root):
@@ -307,13 +307,13 @@ class ReviewMaterialTests(unittest.TestCase):
             self.assertEqual(empty.status_code, 400)
             self.assertEqual(empty.get_json()["error"]["code"], "NO_REVIEW_SOURCES")
 
-    def test_review_generation_failure_marks_failed_without_docx(self):
+    def test_review_generation_failure_marks_failed_without_document(self):
         review = ReviewRuntime(self.db)
         snapshot = review.create_snapshot(
             student_id="S001", grade="四年级", subject="数学", review_type="midterm",
             period_start="2026-09-01", period_end="2026-10-31T23:59:59+00:00",
         )
-        with patch("src.review_material.generate_pdf", side_effect=ValueError("PDF 转换器不可用")):
+        with patch("src.review_material.generate_docx", side_effect=ValueError("DOCX 排版失败")):
             result = generate_review_material(
                 self.db, snapshot["review_task_id"], output_root=self.root
             )
@@ -329,7 +329,7 @@ class ReviewMaterialTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIsNone(row["pdf_path"])
         self.assertIsNone(row["docx_path"])
-        self.assertIn("PDF 转换器不可用", row["error_message"])
+        self.assertIn("DOCX 排版失败", row["error_message"])
         output_dir = self.root / "已完成" / "四年级" / "数学" / "复习资料"
         self.assertFalse(list(output_dir.glob("*.docx")))
         self.assertFalse(list(output_dir.glob("*.pdf")))

@@ -27,12 +27,13 @@
 
 ## 公司模型与优化版教材（2026-12）
 
-- 默认只使用公司内部模型：Luxsan 的 `Luxbuddy_Qwen3.5-397`、`Luxbuddy_Qwen3.8`、`Luxbuddy_DPV4-Flash`，以及 GPUStack 的 `deepseek-v4-flash-0731`、`Qwen3.8-27B-FP8`。
+- 默认只使用公司内部模型：Luxsan 的 `Luxbuddy_Qwen3.5-397`、`Luxbuddy_DPV4-Flash`，以及 GPUStack 的 `deepseek-v4-flash-0731`、`Qwen3.8-27B-FP8`。
 - 允许**唯一的付费最后兜底**：`deepseek_private_high`（`deepseek-flash`，DeepSeek V4.1 Flash 1214 Private High，`reasoning_effort=high`）。它只能挂在 `routing.last_resort`：只有主模型与公司备用模型都失败/未返回合法 JSON 时才会被调用，不能作为任何主路由或公司备用路由。API Key 不写入仓库，优先 `DEEPSEEK_PRIVATE_API_KEY` 环境变量，其次读取 `~/.config/xiaoxue-fudao/deepseek_private.key`（600 权限）。
 - 其他 Private/付费/未知模型仍在加载时被过滤，路由指向非法位置会直接报错。
-- 默认路由依据公司模型测试档案：视觉与主编写使用 GPUStack DeepSeek（最快、最省、识别召回最高），独立审校使用 Luxsan Qwen3.5-397，Qwen3.8 作为文本备用；DPV4 因视觉测试不合格只开放文本能力；27B-FP8 保留为视觉备选。
+- 默认路由依据公司模型测试档案与 2026-12-30 的 11 模型摸底复测：视觉与主编写使用 GPUStack DeepSeek（最快、最省、识别召回最高），独立审校使用 Luxsan Qwen3.5-397；`material`/`practice` 的备用为 27B-FP8（独立 qwen4-35b 后端），DPV4 因视觉测试不合格只开放文本能力。
+- **网关实际后端与配置名不一致（2026-12-30 实测响应体 `model` 字段）**：`Luxbuddy_Qwen3.5-397` → `luxbuddy-qwen38fn-*`（`Luxbuddy_Qwen3.8` 是它的重复条目，已移除）；`Luxbuddy_DPV4-Flash` → `deepseek-v41-flash-1017-fp4fp8`；`Qwen3.8-27B-FP8` → `qwen4-35b-a3b-fp8`；只有 `deepseek-v4-flash-0731` → `deepseek-v4.1-flash-1017` 名称与后端一致。选 fallback 要按后端判断，不能按配置名判断：`material`/`practice` 的备用是独立后端的 27B-FP8，而非与审校同后端的 Qwen 系。
 - 语文、英语和数学现在共用同一套证据链：视觉识别（含页码、栏目、批改痕迹、图示文字）→ 批改复核/原图复核 → 核心讲解 → 知识梳理 → 分层练习 → 独立审校。模型输出经过 Python 结构校验；不清晰证据保留“待核对”。
-- 新教材使用优化版 A4 排版：封面学习档案、作业全景、薄弱点雷达、卡片式错题门诊、对比表方法卡、独立打印的分层练习与答案、家长指南。系统统一只生成并交付 PDF 文件。
+- 新教材使用优化版 A4 排版：封面学习档案、作业全景、薄弱点雷达、卡片式错题门诊、对比表方法卡、独立打印的分层练习与答案、家长指南。系统统一只生成并交付 Word（DOCX）文档。
 - 每次模型调用写入 `model_usage_logs`（阶段、模型、输入/输出/总 Token、耗时、降级、错误码）；默认不限制任务总 Token（`budgets.weekly_task_tokens: null`），公司模型不设置单次输出上限（`max_tokens: null`），仅付费兜底模型保留单次输出上限（当前 32768）。
 
 ## 卷面识别经验（2026-12）
@@ -51,7 +52,7 @@
 - 四年级英语人工核查见 `docs/manual_reviews/english_g4_20261229.json`（6/8 跨页翻译、首字母题、六对话五个小题、阅读八A-4/八B-2/八B-4、书面表达九）。`src/gold_evaluation.py` 可逐题评估原答、对错、答案，不与 PDF 字数或任务完成状态混用。
 - 复核证据链：`question_bbox` 局部裁剪复核、明确的 `context_ref` 原文引用、作答链 `answer_trace`、印刷前缀/学生补写/补全词分列；切片多个结果冲突时降级待核对，不按返回先后决定。
 - 解析类型校验：禁止根据模型答案修改排序选项或删除首字母提示；纯文本复核不得改写原题。审校状态区分 `passed/rejected/not_selected/unavailable`，题目记录在最终裁决后更新。
-- 经验库：经验初始 `pending`，PDF 生成、归档成功后且审校通过才 `verified`；失败/取消/归档失败按来源任务 `quarantined`；任务完成只记执行结果，质量成败需 `record_quality_feedback()` 独立反馈。
+- 经验库：经验初始 `pending`，DOCX 生成、归档成功后且审校通过才 `verified`；失败/取消/归档失败按来源任务 `quarantined`；任务完成只记执行结果，质量成败需 `record_quality_feedback()` 独立反馈。
 
 ## 安装
 
@@ -92,7 +93,7 @@ python3 -m src.cli show-task TASK_ID
 ```bash
 python3 -m src.cli recognize-image \
   --image "/path/to/homework.jpg" \
-  --model qwen38_luxsan
+  --model qwen35_luxsan
 ```
 
 重复识别相同图片、相同模型配置和相同Prompt版本时会命中本地识别缓存。
@@ -112,15 +113,14 @@ python3 -m src.cli weak-points --student 哥哥 --subject 数学
 ## 生成个性化数学教材
 
 在 Web 界面选择数学作业的日期目录并提交。系统复用可用的图片识别缓存，
-按题复核原作答，必要时重看原图，再生成包含错题精讲、知识卡、分层练习和答案的 PDF。
-从 Web 的「学习资料」可直接下载 PDF；输出目录不再生成 `.docx` 文件。
+按题复核原作答，必要时重看原图，再生成包含错题精讲、知识卡、分层练习和答案的 Word（DOCX）文档。
+从 Web 的「学习资料」可直接下载 Word 文档；输出目录不再生成 `.pdf` 文件。
 新版数学教材的文件名包含 `_个性化`，同目录的旧教材可以保留对照。
 重新提交曾由旧版生成的数学任务，会创建新版任务。
 
 复核和编写分别使用 `config/models.yaml` 的 `review` 和 `material` 路由。
 证据不足会标记待核对；无法生成完整且通过计算检查的讲义时，任务会报告失败原因。
-PDF 优先使用可用的 LibreOffice；未安装时使用 `office` 依赖中的内置 PDF 排版。
-内置排版会嵌入中文字体；若系统未提供可用字体，可通过 `TUTORING_PDF_FONT` 指向中文 TrueType 字体文件。
+最终交付使用内置 DOCX 排版直接生成标准 Word 文档；历史旧任务仍保留 PDF 下载兼容。
 
 ## 启动桌面Web界面
 

@@ -21,6 +21,7 @@ PROCESSING_STAGES = (
     "docx_created",
     "pdf_exporting",
     "pdf_generated",
+    "docx_generated",
     "completed",
 )
 
@@ -76,6 +77,11 @@ def weekly_pdf_path(task: dict, *, personalized: bool) -> Path:
     return Path(task["source_folder"]) / f"周末补习教材_{task['grade'] or '学生'}_{task['subject']}{ending}.pdf"
 
 
+def weekly_docx_path(task: dict, *, personalized: bool) -> Path:
+    ending = "_个性化" if personalized else ""
+    return Path(task["source_folder"]) / f"周末补习教材_{task['grade'] or '学生'}_{task['subject']}{ending}.docx"
+
+
 class TaskRuntime:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -100,6 +106,12 @@ class TaskRuntime:
         missing = [str(item) for item in files if not item.is_file()]
         if missing:
             raise FileNotFoundError("源文件不存在: " + ", ".join(missing))
+
+        from .manual_review_document import find_manual_review_document
+        manual_document = find_manual_review_document(source_folder)
+        if manual_document:
+            document_hash = calculate_file_hash(manual_document)
+            processing_config_hash = f"{processing_config_hash}:human-review:{document_hash}"
 
         manifest_hash = calculate_manifest_hash(files)
         idempotency_key = calculate_idempotency_key(
@@ -198,7 +210,7 @@ class TaskRuntime:
 
     def transition(
         self, task_id: str, stage: str, detail: str | None = None, *,
-        pdf_path: Path | None = None,
+        pdf_path: Path | None = None, docx_path: Path | None = None,
     ) -> None:
         if stage not in PROCESSING_STAGES and stage not in TERMINAL_FAILURE_STAGES:
             raise ValueError(f"未知任务阶段: {stage}")
@@ -211,6 +223,7 @@ class TaskRuntime:
                 UPDATE task_records
                    SET status = ?, processing_status = ?, updated_at = ?,
                        pdf_path = COALESCE(?, pdf_path),
+                       docx_path = COALESCE(?, docx_path),
                        started_at = CASE WHEN ? = 'processing'
                                          THEN COALESCE(started_at, ?) ELSE started_at END,
                        completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE completed_at END,
@@ -220,6 +233,7 @@ class TaskRuntime:
                 """,
                 (
                     status, stage, now, str(pdf_path) if pdf_path else None,
+                    str(docx_path) if docx_path else None,
                     stage, now, stage, now, stage, task_id,
                 ),
             )
@@ -307,6 +321,7 @@ class TaskRuntime:
         *,
         source_folder: str | Path | None = None,
         pdf_path: str | Path | None = None,
+        docx_path: str | Path | None = None,
     ) -> None:
         if status not in {"archive_pending", "archive_completed", "archive_failed", "archive_skipped"}:
             raise ValueError(f"未知归档状态: {status}")
@@ -318,7 +333,8 @@ class TaskRuntime:
                 UPDATE task_records
                    SET archive_status = ?, archive_error = ?, updated_at = ?,
                        source_folder = COALESCE(?, source_folder),
-                       pdf_path = COALESCE(?, pdf_path)
+                       pdf_path = COALESCE(?, pdf_path),
+                       docx_path = COALESCE(?, docx_path)
                  WHERE task_id = ? AND deleted_at IS NULL
                 """,
                 (
@@ -327,6 +343,7 @@ class TaskRuntime:
                     now,
                     str(source_folder) if source_folder is not None else None,
                     str(pdf_path) if pdf_path is not None else None,
+                    str(docx_path) if docx_path is not None else None,
                     task_id,
                 ),
             )
@@ -337,6 +354,8 @@ class TaskRuntime:
                 audit_detail["source_folder"] = str(source_folder)
             if pdf_path is not None:
                 audit_detail["pdf_path"] = str(pdf_path)
+            if docx_path is not None:
+                audit_detail["docx_path"] = str(docx_path)
             connection.execute(
                 "INSERT INTO audit_events(task_id, event_type, detail) "
                 "VALUES (?, 'archive_status', ?)",

@@ -121,6 +121,68 @@ class ModelGatewayError(RuntimeError):
     pass
 
 
+def escalation_models(gateway, model_name: str | None, stage: str | None = None) -> list[str]:
+    """Resolve company primary -> company backup -> paid last resort for a route.
+
+    Works for the real ModelGateway and for lightweight test/fake gateways that
+    only expose a routing object.
+    """
+    if not model_name:
+        return []
+    resolver = getattr(gateway, "escalation_models", None)
+    if callable(resolver):
+        resolved = resolver(model_name, stage)
+        if isinstance(resolved, list) and resolved:
+            return [name for name in dict.fromkeys(resolved) if name]
+    routing = getattr(gateway, "routing", None)
+    names = [model_name]
+    if routing is not None:
+        role_by_stage = {
+            "material": "material", "modules": "material",
+            "practice": "practice", "audit": "audit", "review": "review",
+        }
+        role = role_by_stage.get(stage or "")
+        backup = None
+        if role and model_name == getattr(routing, role, None):
+            backup = getattr(routing, role + "_fallback", None)
+        if not backup:
+            pairs = (
+                ("vision_primary", "vision_fallback"),
+                ("material", "material_fallback"),
+                ("review", "review_fallback"),
+                ("practice", "practice_fallback"),
+                ("audit", "audit_fallback"),
+                ("quality_audit", "quality_audit_fallback"),
+            )
+            for primary, fallback_field in pairs:
+                if model_name == getattr(routing, primary, None):
+                    backup = getattr(routing, fallback_field, None)
+                    if backup:
+                        break
+        if backup and backup not in names:
+            names.append(backup)
+        last_resort = getattr(routing, "last_resort", None)
+        if last_resort and last_resort not in names:
+            names.append(last_resort)
+    return names
+
+
+def model_for_attempt(
+    gateway, model_name: str | None, stage: str | None = None,
+    attempt: int = 0, attempts_per_model: int = 1,
+) -> str | None:
+    """Pick a model for a content attempt, escalating on repeated failures.
+
+    Attempt index 0 uses the company primary, then the company backup, then the
+    paid last-resort model. Once the last tier is reached it is reused there.
+    """
+    chain = escalation_models(gateway, model_name, stage)
+    if not chain:
+        return model_name
+    step = max(0, attempt) // max(1, attempts_per_model)
+    return chain[min(step, len(chain) - 1)]
+
+
 def image_data_url(path: str | Path) -> str:
     path = Path(path)
     suffix = path.suffix.lower()
@@ -329,6 +391,20 @@ class ModelGateway:
             if model_name == getattr(self.routing, primary):
                 return getattr(self.routing, fallback)
         return None
+
+    def escalation_models(self, model_name: str | None, stage: str | None = None) -> list[str]:
+        """Return the explicit quality-first escalation chain for a route:
+        configured company primary -> configured company backup -> paid last resort."""
+        if not model_name:
+            return []
+        names = [model_name]
+        fallback = self._fallback_for_model(model_name, stage)
+        if fallback and fallback not in names:
+            names.append(fallback)
+        last_resort = getattr(self.routing, "last_resort", None)
+        if last_resort and last_resort not in names:
+            names.append(last_resort)
+        return names
 
     @staticmethod
     def _infer_stage(instructions: str) -> str:

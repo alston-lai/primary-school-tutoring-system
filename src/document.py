@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -19,8 +20,9 @@ from .task_cancellation import TaskCancellation
 def _render_docx(
     material: MaterialData, output_path: str | Path,
     *, publish: Callable[[Path, Path], None] | None = None,
+    sidecar: bool = True,
 ) -> Path:
-    """Internal temporary DOCX renderer used only as a PDF layout fallback."""
+    """Render the final DOCX layout (also reused by the legacy PDF fallback)."""
     output = Path(output_path)
     application_logger.info(
         "辅导材料生成开始：学生=%s，年级=%s，学科=%s",
@@ -42,12 +44,13 @@ def _render_docx(
                 publish(staging, output)
         finally:
             staging.unlink(missing_ok=True)
-        # Hidden sidecar lets the PDF service print the same premium layout via Chrome.
-        sidecar = output.parent / f".premium-{output.stem}.html"
-        try:
-            premium_html.render(material.premium, sidecar)
-        except OSError as exc:
-            application_logger.warning("优化版 HTML 伴随文件写入失败：%s", str(exc))
+        if sidecar:
+            # Hidden sidecar lets the legacy PDF service print the same premium layout via Chrome.
+            sidecar_path = output.parent / f".premium-{output.stem}.html"
+            try:
+                premium_html.render(material.premium, sidecar_path)
+            except OSError as exc:
+                application_logger.warning("优化版 HTML 伴随文件写入失败：%s", str(exc))
         application_logger.info("排版中间文件生成成功：文件=%s", str(output))
         return output
 
@@ -118,8 +121,8 @@ def _render_docx(
                     document.add_paragraph(f"{label}：{value}")
 
     if material.manual_review:
-        document.add_heading("人工讲解题目", level=1)
-        document.add_paragraph("仅收录原题和卷面答案；疑点由人工核对，不视为全部已经判错。")
+        document.add_heading("人工核查题目", level=1)
+        document.add_paragraph("这些题目是否属于错题仍需人工确认；同时提供可用的参考答案与正确思路。")
         for item in material.manual_review:
             document.add_heading(f'{item["no"]}｜{item["source"]}', level=2)
             for label, key in (("题目材料", "context"), ("原题", "original"),
@@ -129,7 +132,7 @@ def _render_docx(
         from base64 import b64decode
         from io import BytesIO
         for image in material.manual_review_sources:
-            document.add_heading("人工讲解原卷参考", level=2)
+            document.add_heading("人工核查原卷参考", level=2)
             document.add_paragraph(image["name"])
             document.add_picture(BytesIO(b64decode(image["data_uri"].split(",", 1)[1])),
                                  width=Cm(image.get("width_cm", 17.8)))
@@ -148,6 +151,8 @@ def _render_docx(
         document.add_paragraph("参考答案：" + str(item.get("answer") or ""), style="Quote")
     for index, module in enumerate(material.knowledge_modules, 1):
         document.add_heading(f"知识卡 {index}｜{module['title']}", level=2)
+        if module.get("error_refs"):
+            document.add_paragraph("覆盖错题精讲：" + "、".join(module["error_refs"]))
         if module["goal"]:
             document.add_paragraph(f"学完要会：{module['goal']}")
         for rule in module["rules"]:
@@ -216,6 +221,47 @@ def _render_docx(
     finally:
         staging.unlink(missing_ok=True)
     application_logger.info("排版中间文件生成成功：文件=%s", str(output))
+    return output
+
+
+def generate_docx(
+    material: MaterialData,
+    output_path: str | Path,
+    *,
+    publish: Callable[[Path, Path], None] | None = None,
+    cancellation: TaskCancellation | None = None,
+) -> Path:
+    """Generate the final Word (DOCX) deliverable atomically in a private staging dir."""
+    output = Path(output_path)
+    if output.suffix.lower() != ".docx":
+        raise ValueError("DOCX 输出路径必须以 .docx 结尾")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    application_logger.info(
+        "辅导材料 DOCX 生成开始：学生=%s，年级=%s，学科=%s，文件=%s",
+        material.student,
+        material.grade,
+        material.subject,
+        output.name,
+    )
+    with TemporaryDirectory(dir=output.parent, prefix=".docx-work-") as staging_name:
+        staging_dir = Path(staging_name)
+        staged_docx = staging_dir / output.name
+        _render_docx(material, staged_docx, sidecar=False)
+        if cancellation is not None:
+            cancellation.check()
+        Document(staged_docx)
+        if not is_docx(staged_docx):
+            raise ValueError("未能生成有效的 DOCX 文件")
+        if publish is None:
+            staged_docx.replace(output)
+        else:
+            publish(staged_docx, output)
+    if not output.is_file() or not is_docx(output):
+        raise ValueError("未能生成有效的 DOCX 文件")
+    if getattr(material, "premium", None):
+        application_logger.info("DOCX生成成功（优化版排版）：文件=%s", str(output))
+    else:
+        application_logger.info("DOCX生成成功：文件=%s", str(output))
     return output
 
 
@@ -335,6 +381,19 @@ def find_chrome() -> str | None:
         if candidate and Path(candidate).is_file():
             return candidate
     return None
+
+
+def is_docx(path: Path) -> bool:
+    try:
+        if path.stat().st_size <= 1024:
+            return False
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+            if "word/document.xml" not in names:
+                return False
+            return archive.read("word/document.xml").lstrip().startswith(b"<?xml")
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return False
 
 
 def is_pdf(path: Path) -> bool:

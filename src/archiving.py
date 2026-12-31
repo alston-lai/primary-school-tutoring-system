@@ -30,7 +30,8 @@ def archive_task_source(
             "status": "archive_completed",
             "already": True,
             "source_folder": task["source_folder"],
-            "pdf_path": task["pdf_path"],
+            "pdf_path": task.get("pdf_path"),
+            "docx_path": task.get("docx_path"),
         }
 
     root = Path(workspace_root) if workspace_root is not None else HOMEWORK_WORKSPACE_ROOT
@@ -84,17 +85,24 @@ def archive_task_source(
         return {"status": "archive_failed", "error": detail}
 
     archived_pdf: Path | None = None
-    if task["pdf_path"]:
+    if task.get("pdf_path"):
         original_pdf = Path(task["pdf_path"])
         candidate = destination / original_pdf.name
         if candidate.is_file():
             archived_pdf = candidate
+    archived_docx: Path | None = None
+    if task.get("docx_path"):
+        original_docx = Path(task["docx_path"])
+        candidate = destination / original_docx.name
+        if candidate.is_file():
+            archived_docx = candidate
     runtime.set_archive_status(
         task_id,
         "archive_completed",
         f"已归档到: {destination}",
         source_folder=destination,
         pdf_path=archived_pdf,
+        docx_path=archived_docx,
     )
     application_logger.info(
         "任务归档完成：task_id=%s，目标目录=%s",
@@ -105,5 +113,6 @@ def archive_task_source(
         "status": "archive_completed",
         "already": False,
         "source_folder": str(destination),
-        "pdf_path": str(archived_pdf) if archived_pdf else task["pdf_path"],
+        "pdf_path": str(archived_pdf) if archived_pdf else task.get("pdf_path"),
+        "docx_path": str(archived_docx) if archived_docx else task.get("docx_path"),
     }

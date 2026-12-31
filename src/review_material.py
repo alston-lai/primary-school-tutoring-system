@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .config import HOMEWORK_WORKSPACE_ROOT
 from .db import Database
-from .document import generate_pdf
+from .document import generate_docx
 from .logging_module import application_logger
 from .material import Exercise, MaterialData
 from .premium_builder import theme_for
@@ -931,25 +931,26 @@ def generate_review_material(
         filename = _safe_filename(
             f"{meta['title']}_{material.student}_{review['grade'] or ''}_{review['subject'] or ''}_批{review['batch_no']}"
         )
-        pdf_path = output_dir / f"{filename}.pdf"
-        generate_pdf(material, pdf_path)
+        docx_path = output_dir / f"{filename}.docx"
+        generate_docx(material, docx_path)
         completed_at = utc_timestamp()
         with database.transaction() as connection:
             connection.execute(
-                "UPDATE review_tasks SET status = 'completed', docx_path = NULL, "
-                "pdf_path = ?, error_message = NULL, completed_at = ?, updated_at = ? "
+                "UPDATE review_tasks SET status = 'completed', docx_path = ?, "
+                "pdf_path = NULL, error_message = NULL, completed_at = ?, updated_at = ? "
                 "WHERE review_task_id = ?",
-                (str(pdf_path), completed_at, completed_at, review_task_id),
+                (str(docx_path), completed_at, completed_at, review_task_id),
             )
         application_logger.info(
-            "复习资料生成完成：review_task_id=%s，PDF=%s",
+            "复习资料生成完成：review_task_id=%s，DOCX=%s",
             review_task_id,
-            pdf_path,
+            docx_path,
         )
         return {
             "success": True,
             "review_task_id": review_task_id,
-            "pdf_path": str(pdf_path),
+            "docx_path": str(docx_path),
+            "pdf_path": None,
             "error": None,
         }
     except Exception as exc:
@@ -968,6 +969,7 @@ def generate_review_material(
         return {
             "success": False,
             "review_task_id": review_task_id,
+            "docx_path": None,
             "pdf_path": None,
             "error": str(exc),
         }
